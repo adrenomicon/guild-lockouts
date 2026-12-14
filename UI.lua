@@ -1,0 +1,1673 @@
+local ADDON, GL = ...
+
+local ROW_H, ROW_W = 20, 640
+local mode = "lockouts"
+local frame, content, scroll, guildBar, classBtn, classMenu, levelCheck, levelLabel
+local pageTitle, pageDesc, newEventBtn, searchBox
+local guildHeaderBtns = {}
+local rows = {}
+
+-- Shell layout (pixels)
+local HEADER_H, TAB_H, SIDE_W, BOTTOM_H = 50, 30, 170, 34
+
+-- Sidebar / tab state shared with render()
+local tabs, sidePanels, navItems = {}, {}, {}
+local sideCounts = {}          -- sideCounts.lockouts / .events = { key = count }
+local lockoutKind = "all"      -- all | raid | dungeon
+local eventView = "all"        -- all | mine | signed
+local searchText = ""          -- lower-case; matches any visible text on every tab
+
+---------------------------------------------------------------------------
+-- Theme: dark brown panels, gold accents
+---------------------------------------------------------------------------
+
+local WHITE = "Interface\\Buttons\\WHITE8X8"
+local T = {
+    bg     = { 0.055, 0.047, 0.042, 0.97 },
+    header = { 0.095, 0.078, 0.060, 1 },
+    side   = { 0.072, 0.060, 0.050, 1 },
+    btn    = { 0.135, 0.112, 0.088, 1 },
+    hover  = { 0.215, 0.175, 0.100, 1 },
+    active = { 0.270, 0.215, 0.085, 1 },
+    line   = { 0.420, 0.330, 0.150, 1 },
+    gold   = { 1.000, 0.820, 0.100, 1 },
+    text   = { 0.850, 0.830, 0.780, 1 },
+}
+
+local function flatBackdrop(f, bg, border)
+    f:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
+    f:SetBackdropColor(unpack(bg))
+    f:SetBackdropBorderColor(unpack(border))
+end
+
+-- Flat button with a gold outline. Call :SetText / :SetSize on the result as usual.
+-- :SetActive(true) shows it as selected.
+local function flatButton(parent)
+    local b = CreateFrame("Button", nil, parent, "BackdropTemplate")
+    b:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
+    b:SetNormalFontObject("GameFontNormalSmall")
+    b:SetHighlightFontObject("GameFontHighlightSmall")
+    b:SetDisabledFontObject("GameFontDisableSmall")
+    b.active = false
+    function b:Paint(hover)
+        self:SetBackdropColor(unpack(self.active and T.active or (hover and T.hover or T.btn)))
+        self:SetBackdropBorderColor(unpack(self.active and T.gold or T.line))
+    end
+    b:SetScript("OnEnter", function(self) self:Paint(true) end)
+    b:SetScript("OnLeave", function(self) self:Paint(false) end)
+    function b:SetActive(on)
+        self.active = on and true or false
+        self:Paint(self.IsMouseOver and self:IsMouseOver() or false)
+    end
+    b:Paint(false)
+    return b
+end
+
+-- Tab with a gold underline when active.
+local function makeTab(parent, label)
+    local t = CreateFrame("Button", nil, parent)
+    t:SetHeight(TAB_H)
+    t.fs = t:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    t.fs:SetPoint("CENTER", 0, 1)
+    t.fs:SetText(label)
+    t:SetWidth(t.fs:GetStringWidth() + 40)
+    t.bg = t:CreateTexture(nil, "BACKGROUND")
+    t.bg:SetAllPoints()
+    t.bg:SetColorTexture(0, 0, 0, 0)
+    t.line = t:CreateTexture(nil, "OVERLAY")
+    t.line:SetPoint("BOTTOMLEFT")
+    t.line:SetPoint("BOTTOMRIGHT")
+    t.line:SetHeight(2)
+    t.line:SetColorTexture(unpack(T.gold))
+    t.line:Hide()
+    t:SetScript("OnEnter", function(self) if not self.on then self.bg:SetColorTexture(1, 0.82, 0.1, 0.07) end end)
+    t:SetScript("OnLeave", function(self) if not self.on then self.bg:SetColorTexture(0, 0, 0, 0) end end)
+    function t:SetActive(on)
+        self.on = on and true or false
+        self.line:SetShown(self.on)
+        self.bg:SetColorTexture(1, 0.82, 0.1, self.on and 0.12 or 0)
+        if self.on then self.fs:SetTextColor(unpack(T.gold)) else self.fs:SetTextColor(unpack(T.text)) end
+    end
+    t:SetActive(false)
+    return t
+end
+
+-- Sidebar entry: label on the left, count on the right, gold bar when selected.
+local function navItem(parent, label, y, onClick)
+    local b = CreateFrame("Button", nil, parent)
+    b:SetHeight(24)
+    b:SetPoint("TOPLEFT", parent, "TOPLEFT", 6, y)
+    b:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -6, y)
+    b.bg = b:CreateTexture(nil, "BACKGROUND")
+    b.bg:SetAllPoints()
+    b.bg:SetColorTexture(0, 0, 0, 0)
+    b.bar = b:CreateTexture(nil, "OVERLAY")
+    b.bar:SetPoint("TOPLEFT")
+    b.bar:SetPoint("BOTTOMLEFT")
+    b.bar:SetWidth(2)
+    b.bar:SetColorTexture(unpack(T.gold))
+    b.bar:Hide()
+    b.fs = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    b.fs:SetPoint("LEFT", 10, 0)
+    b.fs:SetText(label)
+    b.count = b:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    b.count:SetPoint("RIGHT", -8, 0)
+    b:SetScript("OnEnter", function(self)
+        if not self.on and not self.locked then self.bg:SetColorTexture(1, 0.82, 0.1, 0.07) end
+    end)
+    b:SetScript("OnLeave", function(self) if not self.on then self.bg:SetColorTexture(0, 0, 0, 0) end end)
+    b:SetScript("OnClick", onClick)
+    function b:SetActive(on)
+        self.on = on and true or false
+        self.bar:SetShown(self.on)
+        self.bg:SetColorTexture(1, 0.82, 0.1, self.on and 0.14 or 0)
+        if self.locked then self.fs:SetTextColor(0.42, 0.39, 0.34)
+        elseif self.on then self.fs:SetTextColor(unpack(T.gold))
+        else self.fs:SetTextColor(unpack(T.text)) end
+    end
+    -- Shown but not usable (e.g. a raid whose requirements aren't known yet).
+    function b:SetLocked(note)
+        self.locked = true
+        self:Disable()
+        self.count:SetText(note or "")
+        self:SetActive(false)
+    end
+    b:SetActive(false)
+    return b
+end
+
+-- Text used for search: strip color codes, lower case.
+local function plain(s)
+    local t = tostring(s or "")
+    t = t:gsub("|c%x%x%x%x%x%x%x%x", "")
+    t = t:gsub("|r", "")
+    return t:lower()
+end
+
+local ROLE_LABEL = { TANK = "Tank", HEALER = "Healer", DPS = "DPS" }
+local STATUS_COLOR = { accepted = "ff40ff40", signed = "ffffff40", standby = "ffffa040", declined = "ffff4040" }
+local STATUS_ORDER = { accepted = 1, signed = 2, standby = 3, declined = 4 }
+
+local function colorClass(class, text)
+    local c = RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
+    if not c then return text end
+    return ("|cff%02x%02x%02x%s|r"):format(c.r * 255, c.g * 255, c.b * 255, text)
+end
+
+local function className(class)
+    local names = LOCALIZED_CLASS_NAMES_MALE or {}
+    return names[class] or class or "?"
+end
+
+local function fmtReset(t)
+    local left = t - time()
+    local d = math.floor(left / 86400)
+    local h = math.floor((left % 86400) / 3600)
+    return ("%s (in %dd %dh)"):format(date("%a %b %d %H:%M", t), d, h)
+end
+
+---------------------------------------------------------------------------
+-- Row descriptors
+---------------------------------------------------------------------------
+
+local function memberRow(key, m, extra)
+    local heard = m.seen and m.seen >= GL.loginTime -- we received data from them this session
+    local online = (key == GL.me) and "|cff40ff40you|r"
+        or heard and "|cff40ff40online|r"
+        or "|cff808080cached|r"
+    return {
+        cols = {
+            "    " .. colorClass(m.class, GL.Short(key)),
+            colorClass(m.class, className(m.class)),
+            ROLE_LABEL[m.role] or "DPS",
+            tostring(m.ilvl or 0),
+            extra or online,
+        },
+        w = { 170, 90, 60, 50, 120 },
+        -- Only people we've heard from this session are online; you can't invite yourself.
+        buttons = (not GL.IsMe(key) and heard)
+            and { { "Invite", function() GL.InvitePlayer(key) end, 54 } } or nil,
+    }
+end
+
+local function buildLockoutRows()
+    local out = {}
+    local all = GL.GetClusters()
+    local nRaid, nDungeon = 0, 0
+    local clusters = {}
+    for _, c in ipairs(all) do
+        if c.isRaid then nRaid = nRaid + 1 else nDungeon = nDungeon + 1 end
+        if lockoutKind == "all" or (lockoutKind == "raid") == c.isRaid then clusters[#clusters + 1] = c end
+    end
+    sideCounts.lockouts = { all = #all, raid = nRaid, dungeon = nDungeon }
+
+    if #clusters == 0 then
+        out[1] = { cols = { "|cff808080No lockout data" .. (#all > 0 and " for this filter" or " yet")
+            .. ". Guild members need this add-on installed; click Refresh. You can also create an event without lockouts on the Events tab.|r" }, w = { 620 } }
+        return out
+    end
+    for _, c in ipairs(clusters) do
+        local label = c.instance .. (c.max > 0 and (" (" .. c.max .. ")") or "")
+        out[#out + 1] = {
+            cols = { "|cffffd100" .. label .. "|r", "Resets " .. fmtReset(c.resetAt), #c.members .. " saved" },
+            w = { 200, 240, 70 },
+            header = true,
+            groupStart = true,
+            buttons = {
+                { "New event", function()
+                    GL.ShowNewEvent(c.instance, c.resetAt)
+                end },
+            },
+        }
+        local sum, cnt = 0, 0
+        table.sort(c.members, function(a, b) return GL.Short(a.key) < GL.Short(b.key) end)
+        for _, e in ipairs(c.members) do
+            out[#out + 1] = memberRow(e.key, e.m, e.l.prog ~= "" and ("cleared " .. e.l.prog) or nil)
+            sum, cnt = sum + (e.m.ilvl or 0), cnt + 1
+        end
+    end
+    return out
+end
+
+local function buildEventRows()
+    local out = {}
+    local list, nAll, nMine, nSigned = {}, 0, 0, 0
+    for _, ev in pairs(GL.events) do
+        local isOwner = ev.owner == GL.me
+        local signed = (not isOwner) and ev.roster[GL.me] ~= nil
+        nAll = nAll + 1
+        if isOwner then nMine = nMine + 1 end
+        if signed then nSigned = nSigned + 1 end
+        if eventView == "all" or (eventView == "mine" and isOwner) or (eventView == "signed" and signed) then
+            list[#list + 1] = ev
+        end
+    end
+    sideCounts.events = { all = nAll, mine = nMine, signed = nSigned }
+    table.sort(list, function(a, b) return (a.startAt or a.resetAt) < (b.startAt or b.resetAt) end)
+
+    if #list == 0 then
+        out[1] = { cols = { "|cff808080No events" .. (nAll > 0 and " in this view" or " yet")
+            .. ". Click New event (top right) to organize a raid or dungeon run.|r" }, w = { 600 } }
+        return out
+    end
+
+    for _, ev in ipairs(list) do
+        local mine = ev.roster[GL.me]
+        local isOwner = ev.owner == GL.me
+
+        local buttons
+        if isOwner then
+            buttons = { { "Post guild", function() GL.PostEvent(ev, "GUILD") end } }
+            if IsInGroup() then
+                buttons[#buttons + 1] = { "Post group", function() GL.PostEvent(ev, "GROUP") end }
+            end
+            buttons[#buttons + 1] = { "Invite", function() GL.InviteAccepted(ev) end }
+            buttons[#buttons + 1] = { "Cancel", function() GL.CancelEvent(ev) end }
+        elseif mine then
+            buttons = { { "Withdraw", function() GL.Withdraw(ev) end } }
+        else
+            buttons = {
+                { "Tank", function() GL.SignUp(ev, "TANK") end },
+                { "Healer", function() GL.SignUp(ev, "HEALER") end },
+                { "DPS", function() GL.SignUp(ev, "DPS") end },
+            }
+        end
+        out[#out + 1] = {
+            cols = {
+                "|cffffd100" .. ev.instance .. "|r  " .. ev.when
+                    .. (ev.startAt and ("  |cff808080(" .. GL.FmtIn(ev.startAt) .. ")|r") or ""),
+            },
+            w = { 380 },
+            header = true,
+            groupStart = true,
+            buttons = buttons,
+        }
+
+        local roster, counts, nAcc, ilvlSum = {}, { TANK = 0, HEALER = 0, DPS = 0 }, 0, 0
+        for player, r in pairs(ev.roster) do
+            roster[#roster + 1] = { player = player, r = r }
+            if r.status == "accepted" then
+                counts[r.role] = (counts[r.role] or 0) + 1
+                nAcc = nAcc + 1
+                local m = GL.members[player]
+                ilvlSum = ilvlSum + (m and m.ilvl or 0)
+            end
+        end
+        out[#out + 1] = {
+            cols = {
+                "    Organizer: " .. GL.Short(ev.owner),
+                ev.manual and "" or ("Lockout resets " .. fmtReset(ev.resetAt)),
+                ("Accepted %d  (%dT %dH %dD)  avg ilvl %d"):format(
+                    nAcc, counts.TANK, counts.HEALER, counts.DPS, nAcc > 0 and math.floor(ilvlSum / nAcc) or 0),
+            },
+            w = { 150, 210, 270 },
+        }
+        for _, text in ipairs(GL.EventWarnings(ev, isOwner)) do
+            out[#out + 1] = { cols = { "    |cffffa040! " .. text .. "|r" }, w = { 640 } }
+        end
+
+        table.sort(roster, function(a, b)
+            local oa, ob = STATUS_ORDER[a.r.status] or 9, STATUS_ORDER[b.r.status] or 9
+            if oa ~= ob then return oa < ob end
+            return a.player < b.player
+        end)
+        for _, e in ipairs(roster) do
+            local m = GL.members[e.player] or { class = "WARRIOR", ilvl = 0 }
+            local row = memberRow(e.player, { class = m.class, role = e.r.role, ilvl = m.ilvl, seen = m.seen },
+                "|c" .. (STATUS_COLOR[e.r.status] or "ffffffff") .. e.r.status .. "|r")
+            row.w = { 140, 75, 55, 40, 70, 90 }
+            if isOwner then
+                local att = GL.AttendanceText(e.player)
+                row.cols[6] = att and ("|cff808080came " .. att .. "|r") or ""
+                local p = e.player
+                row.buttons = {
+                    { "Accept", function() GL.SetStatus(ev, p, "accepted") end },
+                    { "Standby", function() GL.SetStatus(ev, p, "standby") end },
+                    { "Decline", function() GL.SetStatus(ev, p, "declined") end },
+                }
+            end
+            out[#out + 1] = row
+        end
+        out[#out + 1] = { cols = { "" }, w = { 10 } }
+    end
+    return out
+end
+
+-- Guild tab state: column sort and class filter.
+local guildSort = { key = "online", asc = true } -- for "online", asc = online first
+local guildClass = nil                            -- class file name or nil for all
+local guildLevelOnly = false                      -- only characters at GL.RAID_LEVEL or above
+local guildHideOffline = false                    -- hide members who are offline
+local guildAttune = nil                           -- attunement id (e.g. "ONY") or nil for any
+local attuneItems = {}                            -- sidebar entries: Any, Onyxia, Ragnaros, BWL
+
+-- Role the player picked (Tank/Healer/DPS). "?" = no add-on data from that player.
+local ROLE_RANK = { TANK = 1, HEALER = 2, DPS = 3 }
+local ROLE_COLOR = { TANK = "ff6fa8ff", HEALER = "ff40ff40", DPS = "ffff8040" }
+local function roleText(m)
+    if not m or not m.role then return "|cff808080?|r", 9 end
+    return "|c" .. (ROLE_COLOR[m.role] or "ffffffff") .. (ROLE_LABEL[m.role] or m.role) .. "|r",
+        ROLE_RANK[m.role] or 9
+end
+
+-- Attunement as shown in the list. "?" = we have no data from that player.
+local function attuneText(m)
+    if not m or m.attune == nil then return "|cff808080?|r", -1 end
+    local parts = {}
+    for _, a in ipairs(GL.ACTIVE_ATTUNEMENTS) do
+        if GL.IsAttuned(m, a.id) then parts[#parts + 1] = a.short end
+    end
+    if #parts == 0 then return "|cffff6060none|r", 0 end
+    return "|cff40ff40" .. table.concat(parts, " ") .. "|r", #parts
+end
+
+-- Lockouts as shown in the list, plus how many there are (-1 = unknown, no add-on).
+local function savedText(m)
+    if not m then return "|cff808080?|r", -1 end
+    local list = m.lockouts or {}
+    if #list == 0 then return "|cff808080none|r", 0 end
+    local parts = {}
+    for _, l in ipairs(list) do
+        local left = l.resetAt - time()
+        parts[#parts + 1] = ("%s (%dd%dh)"):format(
+            l.name, math.floor(left / 86400), math.floor((left % 86400) / 3600))
+    end
+    return table.concat(parts, ", "), #list
+end
+
+local function guildLess(a, b)
+    local av, bv
+    local k = guildSort.key
+    if k == "name" then av, bv = GL.Short(a.key):lower(), GL.Short(b.key):lower()
+    elseif k == "class" then av, bv = a.classLoc or "", b.classLoc or ""
+    elseif k == "role" then av, bv = a.roleN or 9, b.roleN or 9
+    elseif k == "level" then av, bv = a.level or 0, b.level or 0
+    elseif k == "attune" then av, bv = a.attuneN or -1, b.attuneN or -1
+    elseif k == "saved" then av, bv = a.savedN or -1, b.savedN or -1
+    elseif k == "online" then av, bv = a.online and 0 or 1, b.online and 0 or 1
+    else av, bv = (a.zone or ""):lower(), (b.zone or ""):lower() end
+    if av ~= bv then
+        if guildSort.asc then return av < bv else return av > bv end
+    end
+    return GL.Short(a.key):lower() < GL.Short(b.key):lower()
+end
+
+-- Guild roster members we have never heard from (no add-on, or never online with it).
+local function buildGuildRows()
+    local out = {}
+    if not IsInGuild() then
+        out[1] = { cols = { "You are not in a guild." }, w = { 620 } }
+        return out
+    end
+
+    local missing, have, missingOnline, total = {}, {}, 0, 0
+    for i = 1, (GetNumGuildMembers() or 0) do
+        local name, _, _, level, classDisplay, zone, _, _, isOnline, _, classFile = GetGuildRosterInfo(i)
+        if name then
+            total = total + 1
+            local key = GL.Key(name)
+            local m = GL.members[key]
+            -- Level: trust the roster; fall back to what the player told us.
+            local lvl = (level and level > 0) and level or (m and m.level) or 0
+            local pass = (not guildClass or classFile == guildClass)
+                and (not guildLevelOnly or lvl >= GL.RAID_LEVEL)
+                and (not guildHideOffline or isOnline)
+                and (not guildAttune or GL.IsAttuned(m, guildAttune))
+            if pass then
+                local e = {
+                    key = key, level = lvl, class = classFile, classLoc = classDisplay,
+                    zone = zone or "", online = isOnline and true or false,
+                }
+                e.roleText, e.roleN = roleText(m)
+                e.attuneText, e.attuneN = attuneText(m)
+                e.savedText, e.savedN = savedText(m)
+                if m then
+                    have[#have + 1] = e
+                else
+                    missing[#missing + 1] = e
+                    if isOnline then missingOnline = missingOnline + 1 end
+                end
+            end
+        end
+    end
+
+    if total == 0 then
+        out[1] = { cols = { "Guild roster not loaded yet. Click Refresh." }, w = { 620 } }
+        return out
+    end
+
+    out[1] = {
+        cols = {
+            ("|cffffd100No add-on yet:|r %d members (%d online)"):format(#missing, missingOnline),
+            ("Have it: %d"):format(#have),
+        },
+        w = { 330, 150 },
+        header = true,
+    }
+    if #missing == 0 and #have == 0 then
+        out[#out + 1] = { cols = { "No guild members match this filter." }, w = { 620 } }
+        return out
+    end
+
+    local function addList(list)
+        table.sort(list, guildLess)
+        for _, e in ipairs(list) do
+            out[#out + 1] = {
+                cols = {
+                    "    " .. colorClass(e.class, GL.Short(e.key)),
+                    colorClass(e.class, e.classLoc or className(e.class)),
+                    e.roleText,
+                    "Lv " .. tostring(e.level or "?"),
+                    e.online and "|cff40ff40online|r" or "|cff808080offline|r",
+                    e.attuneText,
+                    e.zone,
+                    e.savedText,
+                },
+                w = { 125, 65, 55, 42, 52, 60, 95, 150 },
+                -- Offline players can't be invited, and neither can you.
+                buttons = (e.online and not GL.IsMe(e.key))
+                    and { { "Invite", function() GL.InvitePlayer(e.key) end, 54 } } or nil,
+            }
+        end
+    end
+
+    addList(missing)
+    if #have > 0 then
+        out[#out + 1] = { cols = { "|cffffd100Has the add-on:|r " .. #have }, w = { 330 }, header = true }
+        addList(have)
+    end
+    return out
+end
+
+-- Current party/raid, with the same details as the guild list so nobody has to be asked.
+local ROLE_ORDER = { TANK = 1, HEALER = 2, DPS = 3 }
+
+local function buildGroupRows()
+    local out = {}
+    local list = GL.GetGroupInfo()
+
+    local raidable, withAddon, ilvlSum, ilvlN = 0, 0, 0, 0
+    local att = {}
+    for _, a in ipairs(GL.ACTIVE_ATTUNEMENTS) do att[a.id] = { 0, 0, 0 } end -- attuned, not, unknown
+    for _, e in ipairs(list) do
+        if e.level >= GL.RAID_LEVEL then raidable = raidable + 1 end
+        if e.m then withAddon = withAddon + 1 end
+        if e.ilvl then ilvlSum, ilvlN = ilvlSum + e.ilvl, ilvlN + 1 end
+        for _, a in ipairs(GL.ACTIVE_ATTUNEMENTS) do
+            local c = att[a.id]
+            if not e.m or e.m.attune == nil then c[3] = c[3] + 1
+            elseif GL.IsAttuned(e.m, a.id) then c[1] = c[1] + 1
+            else c[2] = c[2] + 1 end
+        end
+    end
+
+    local n = #list
+    out[#out + 1] = {
+        cols = {
+            ("|cffffd100Group:|r %d players"):format(n),
+            ("Level %d+: %d/%d"):format(GL.RAID_LEVEL, raidable, n),
+            ("Add-on: %d/%d"):format(withAddon, n),
+            ("Avg ilvl: %d"):format(ilvlN > 0 and math.floor(ilvlSum / ilvlN + 0.5) or 0),
+        },
+        w = { 130, 130, 110, 110 },
+        header = true,
+    }
+    for _, a in ipairs(GL.ACTIVE_ATTUNEMENTS) do
+        local c = att[a.id]
+        out[#out + 1] = {
+            cols = { ("    %s: |cff40ff40%d attuned|r   |cffff6060%d not attuned|r   |cff808080%d unknown|r"):format(
+                a.label, c[1], c[2], c[3]) },
+            w = { 600 },
+        }
+    end
+    if not IsInGroup() then
+        out[#out + 1] = { cols = { "|cff808080You are not in a group. Invite players and they will show up here.|r" }, w = { 600 } }
+    end
+
+    local hdr = {}
+    for i, h in ipairs({ "Name", "Class", "Lv", "Role", "iLvl", "Attuned", "Saved to" }) do
+        hdr[i] = "|cffffd100" .. h .. "|r"
+    end
+    out[#out + 1] = { cols = hdr, w = { 120, 70, 45, 60, 50, 80, 190 }, header = true }
+
+    table.sort(list, function(a, b)
+        local ra, rb = ROLE_ORDER[a.role] or 9, ROLE_ORDER[b.role] or 9
+        if ra ~= rb then return ra < rb end
+        return GL.Short(a.key):lower() < GL.Short(b.key):lower()
+    end)
+
+    local unknown = "|cff808080?|r"
+    for _, e in ipairs(list) do
+        local name = colorClass(e.class, GL.Short(e.key))
+        if not e.online then name = name .. " |cff808080(off)|r" end
+
+        local saved = unknown
+        if e.m then
+            if #(e.m.lockouts or {}) == 0 then
+                saved = "|cff808080none|r"
+            else
+                local parts = {}
+                for _, l in ipairs(e.m.lockouts) do
+                    local left = l.resetAt - time()
+                    parts[#parts + 1] = ("%s (%dd%dh)"):format(
+                        l.name, math.floor(left / 86400), math.floor((left % 86400) / 3600))
+                end
+                saved = table.concat(parts, ", ")
+            end
+        end
+
+        out[#out + 1] = {
+            cols = {
+                name,
+                colorClass(e.class, className(e.class)),
+                e.level >= GL.RAID_LEVEL and tostring(e.level) or ("|cffff6060" .. e.level .. "|r"),
+                ROLE_LABEL[e.role] or unknown,
+                e.ilvl and ((e.approx and "~" or "") .. e.ilvl) or unknown,
+                (attuneText(e.m)),
+                saved,
+            },
+            w = { 120, 70, 45, 60, 50, 80, 190 },
+        }
+    end
+
+    out[#out + 1] = {
+        cols = { "|cff808080? = no add-on, so lockouts/attunement are unknown. ~ = item level estimated by inspecting (needs range).|r" },
+        w = { 620 },
+    }
+    return out
+end
+
+-- Professions tab: everyone we have add-on data from, with skill levels.
+local profFilter = nil   -- primary profession name or nil for all
+local profItems = {}     -- sidebar entries
+
+local function profSkill(m, name)
+    for _, p in ipairs(m.profs or {}) do
+        if p.name == name then return p end
+    end
+end
+
+local function profText(m, kind)
+    local parts = {}
+    for _, p in ipairs(m.profs or {}) do
+        if GL.PROF_KIND[p.name] == kind then
+            local col = (p.rank >= p.max and p.max > 0) and "|cff40ff40" or "|cffffffff"
+            if p.name == profFilter then col = "|cffffd100" end
+            parts[#parts + 1] = ("%s %s%d|r|cff808080/%d|r"):format(p.name, col, p.rank, p.max)
+        end
+    end
+    if #parts == 0 then return "|cff808080none|r" end
+    return table.concat(parts, "   ")
+end
+
+local function buildProfRows()
+    local list, noData = {}, 0
+    for key, m in pairs(GL.members) do
+        if GL.IsMe(key) and key ~= GL.me then
+            -- our own echo under a differently spelled name; we're listed once already
+        elseif m.profs == nil then
+            noData = noData + 1
+        elseif not profFilter or profSkill(m, profFilter) then
+            list[#list + 1] = { key = key, m = m }
+        end
+    end
+    table.sort(list, function(a, b)
+        if profFilter then
+            local ra, rb = profSkill(a.m, profFilter).rank, profSkill(b.m, profFilter).rank
+            if ra ~= rb then return ra > rb end
+        end
+        return GL.Short(a.key):lower() < GL.Short(b.key):lower()
+    end)
+
+    local out = {}
+    out[1] = {
+        cols = {
+            ("|cffffd100%s:|r %d players"):format(profFilter or "Professions", #list),
+            noData > 0 and ("|cff808080%d without profession data (old add-on version)|r"):format(noData) or "",
+        },
+        w = { 230, 340 },
+        header = true,
+    }
+    out[2] = {
+        cols = { "|cffffd100Name|r", "|cffffd100Class|r", "|cffffd100Primary|r", "|cffffd100Secondary|r" },
+        w = { 125, 70, 250, 340 },
+        header = true,
+    }
+    if #list == 0 then
+        out[#out + 1] = { cols = { "|cff808080Nobody with the add-on has this profession yet.|r" }, w = { 600 } }
+        return out
+    end
+    for _, e in ipairs(list) do
+        out[#out + 1] = {
+            cols = {
+                "    " .. colorClass(e.m.class, GL.Short(e.key)),
+                colorClass(e.m.class, className(e.m.class)),
+                profText(e.m, "primary"),
+                profText(e.m, "secondary"),
+            },
+            w = { 125, 70, 250, 340 },
+        }
+    end
+    return out
+end
+
+---------------------------------------------------------------------------
+-- Row pool + rendering
+---------------------------------------------------------------------------
+
+local function getRow(i)
+    local row = rows[i]
+    if row then return row end
+    row = CreateFrame("Frame", nil, content)
+    row:SetHeight(ROW_H)
+    row:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -(i - 1) * ROW_H)
+    row:SetPoint("TOPRIGHT", content, "TOPRIGHT", 0, -(i - 1) * ROW_H)
+    row.bg = row:CreateTexture(nil, "BACKGROUND")
+    row.bg:SetAllPoints()
+    row.cols = {}
+    for c = 1, 8 do
+        local fs = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        fs:SetJustifyH("LEFT")
+        fs:SetWordWrap(false)
+        row.cols[c] = fs
+    end
+    row.btns = {}
+    for b = 1, 4 do
+        local btn = flatButton(row)
+        btn:SetSize(66, 18)
+        btn:SetPoint("RIGHT", row, "RIGHT", -2 - (4 - b) * 68, 0)
+        row.btns[b] = btn
+    end
+    rows[i] = row
+    return row
+end
+
+-- Search matches any text on the row. Rows are filtered one by one, except in tabs that
+-- group rows under a header (groupStart): a group stays whole if any of its rows match.
+local function applySearch(list)
+    if searchText == "" then return list end
+    local function rowHit(d)
+        for _, c in ipairs(d.cols) do
+            if plain(c):find(searchText, 1, true) then return true end
+        end
+        return false
+    end
+
+    local out, group, groupHit = {}, nil, false
+    local function flush()
+        if group and groupHit then
+            for _, d in ipairs(group) do out[#out + 1] = d end
+        end
+        group, groupHit = nil, false
+    end
+    for _, d in ipairs(list) do
+        if d.groupStart then
+            flush()
+            group = { d }
+            groupHit = rowHit(d)
+        elseif group then
+            group[#group + 1] = d
+            if rowHit(d) then groupHit = true end
+        elseif d.header or rowHit(d) then
+            out[#out + 1] = d -- column headers / section headers always stay
+        end
+    end
+    flush()
+
+    local hits = 0
+    for _, d in ipairs(out) do if not d.header then hits = hits + 1 end end
+    if hits == 0 then
+        out[#out + 1] = { cols = { "|cff808080No matches for \"" .. searchText .. "\".|r" }, w = { 600 } }
+    end
+    return out
+end
+
+local function render()
+    if not frame or not frame:IsShown() then return end
+    GL.PurgeExpired()
+    local list
+    if mode == "lockouts" then list = buildLockoutRows()
+    elseif mode == "events" then list = buildEventRows()
+    elseif mode == "group" then list = buildGroupRows()
+    elseif mode == "professions" then list = buildProfRows()
+    else list = buildGuildRows() end
+    list = applySearch(list)
+
+    for _, it in ipairs(navItems) do
+        local c = sideCounts[it.group]
+        it.count:SetText(c and c[it.key] or "")
+    end
+
+    for i, d in ipairs(list) do
+        local row = getRow(i)
+        row:Show()
+        if d.groupStart then row.bg:SetColorTexture(1, 0.82, 0.1, 0.10)
+        elseif d.header then row.bg:SetColorTexture(1, 0.82, 0.1, 0.06)
+        elseif i % 2 == 0 then row.bg:SetColorTexture(1, 1, 1, 0.025)
+        else row.bg:SetColorTexture(0, 0, 0, 0) end
+
+        local x = 4
+        for c = 1, 8 do
+            local fs = row.cols[c]
+            if d.cols[c] then
+                local w = d.w[c] or 80
+                fs:ClearAllPoints()
+                fs:SetPoint("LEFT", row, "LEFT", x, 0)
+                fs:SetWidth(w)
+                fs:SetText(d.cols[c])
+                fs:Show()
+                x = x + w
+            else
+                fs:Hide()
+            end
+        end
+
+        for b = 1, 4 do row.btns[b]:Hide() end
+        local bl = d.buttons or {}
+        local n = #bl
+        for k, def in ipairs(bl) do
+            local btn = row.btns[4 - n + k]
+            btn:SetWidth(def[3] or 66)
+            btn:SetText(def[1])
+            btn:SetScript("OnClick", def[2])
+            btn:Show()
+        end
+    end
+    for i = #list + 1, #rows do rows[i]:Hide() end
+    content:SetHeight(math.max(1, #list * ROW_H))
+
+    local known, withSaves = 0, 0
+    for _, m in pairs(GL.members) do
+        known = known + 1
+        if #(m.lockouts or {}) > 0 then withSaves = withSaves + 1 end
+    end
+    local mine = GL.members[GL.me]
+    frame.status:SetText(("Known: %d (%d saved) | Your saves: %d | ilvl %d"):format(
+        known, withSaves, mine and #mine.lockouts or 0, mine and mine.ilvl or 0))
+end
+
+function GL.RequestRefresh()
+    if frame and frame:IsShown() then GL.Debounce("render", 0.25, render) end
+end
+
+---------------------------------------------------------------------------
+-- Frame
+---------------------------------------------------------------------------
+
+local roleButtons = {}
+
+local function updateRoleButtons()
+    local cur = GL.MyRole()
+    for role, btn in pairs(roleButtons) do
+        btn:SetActive(role == cur)
+    end
+end
+
+-- Change our role, tell the guild, and update any events we're signed up for.
+function GL.SetRole(role)
+    GL.db.role = role
+    GL.RefreshSelf()
+    GL.BroadcastSelf()
+    for _, ev in pairs(GL.events) do
+        if ev.roster[GL.me] then GL.SignUp(ev, role) end
+    end
+    updateRoleButtons()
+    render()
+end
+
+local GUILD_COLS = {
+    { "name", "Name", 125 }, { "class", "Class", 65 }, { "role", "Role", 55 }, { "level", "Level", 42 },
+    { "online", "Status", 52 }, { "attune", "Attuned", 60 }, { "zone", "Zone", 95 },
+    { "saved", "Saved to", 150 },
+}
+
+local function updateGuildBar()
+    if not guildBar then return end
+    for _, b in ipairs(guildHeaderBtns) do
+        local arrow = ""
+        if guildSort.key == b.sortKey then arrow = guildSort.asc and " ^" or " v" end
+        b.fs:SetText(b.label .. arrow)
+    end
+    classBtn:SetText(guildClass and ("Class: " .. className(guildClass)) or "Class: All")
+    for _, it in ipairs(attuneItems) do
+        it:SetActive(it.attuneId == guildAttune) -- "Any" has attuneId nil
+    end
+    levelCheck:SetChecked(guildLevelOnly)
+end
+
+local function getMenuItem(i)
+    local it = classMenu.items[i]
+    if it then return it end
+    it = CreateFrame("Button", nil, classMenu)
+    it:SetSize(126, 18)
+    it:SetPoint("TOPLEFT", classMenu, "TOPLEFT", 2, -2 - (i - 1) * 18)
+    it.text = it:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    it.text:SetPoint("LEFT", 4, 0)
+    local hl = it:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints()
+    hl:SetColorTexture(1, 1, 1, 0.15)
+    classMenu.items[i] = it
+    return it
+end
+
+local function toggleClassMenu()
+    if classMenu:IsShown() then classMenu:Hide() return end
+
+    local classes = {}
+    for i = 1, (GetNumGuildMembers() or 0) do
+        local name, _, _, _, classLoc, _, _, _, _, _, classFile = GetGuildRosterInfo(i)
+        if name and classFile then classes[classFile] = classLoc or className(classFile) end
+    end
+    local list = {}
+    for file, loc in pairs(classes) do list[#list + 1] = { file = file, loc = loc } end
+    table.sort(list, function(a, b) return a.loc < b.loc end)
+    table.insert(list, 1, { loc = "All classes" })
+
+    for i, e in ipairs(list) do
+        local it = getMenuItem(i)
+        it.text:SetText(e.file and colorClass(e.file, e.loc) or e.loc)
+        it:SetScript("OnClick", function()
+            guildClass = e.file
+            classMenu:Hide()
+            updateGuildBar()
+            render()
+        end)
+        it:Show()
+    end
+    for i = #list + 1, #classMenu.items do classMenu.items[i]:Hide() end
+    classMenu:SetHeight(#list * 18 + 4)
+    classMenu:Show()
+end
+
+local PAGES = {
+    lockouts = { "Lockouts", "Raid and dungeon saves of everyone running the add-on. Aligned resets can become an event." },
+    events = { "Events", "Organize runs, sign up, and manage the roster." },
+    guild = { "Guild roster", "Who has the add-on, their level and attunement. Click a column to sort." },
+    group = { "Group", "Your party or raid, with add-on data and inspected item level." },
+    professions = { "Professions", "Professions and skill levels of everyone running the add-on. Green = maxed." },
+}
+local TAB_ORDER = {
+    { "lockouts", "Lockouts" }, { "events", "Events" }, { "guild", "Guild" }, { "group", "Group" },
+    { "professions", "Professions" },
+}
+
+local function updateNav()
+    for _, it in ipairs(navItems) do
+        local on
+        if it.group == "lockouts" then on = (lockoutKind == it.key) else on = (eventView == it.key) end
+        it:SetActive(on)
+    end
+end
+
+local function layoutForMode()
+    local g = (mode == "guild")
+    guildBar:SetShown(g)
+    for m, p in pairs(sidePanels) do p:SetShown(m == mode) end
+    for m, t in pairs(tabs) do t:SetActive(m == mode) end
+    newEventBtn:SetShown(mode == "events")
+    if not g then classMenu:Hide() end
+    pageTitle:SetText(PAGES[mode][1])
+    pageDesc:SetText(PAGES[mode][2])
+    updateNav()
+    scroll:ClearAllPoints()
+    scroll:SetPoint("TOPLEFT", frame, "TOPLEFT", SIDE_W + 8, -(HEADER_H + TAB_H + 54 + (g and 22 or 0)))
+    scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -28, BOTTOM_H + 6)
+end
+
+local function setMode(m)
+    mode = m
+    if m == "guild" then GL.RequestGuildRoster() end
+    layoutForMode()
+    render()
+end
+
+local function build()
+    frame = CreateFrame("Frame", "GuildLockoutsFrame", UIParent, "BackdropTemplate")
+    local size = GL.db and GL.db.size
+    frame:SetSize(math.max(size and size[1] or 900, 860), math.max(size and size[2] or 540, 420))
+    frame:SetPoint("CENTER")
+    frame:SetResizable(true)
+    if frame.SetResizeBounds then
+        frame:SetResizeBounds(860, 420, 1400, 1000)
+    elseif frame.SetMinResize then
+        frame:SetMinResize(860, 420)
+    end
+    frame:SetFrameStrata("HIGH")
+    flatBackdrop(frame, T.bg, T.line)
+    frame:SetMovable(true)
+    frame:EnableMouse(true)
+    frame:SetClampedToScreen(true)
+    frame:RegisterForDrag("LeftButton")
+    frame:SetScript("OnDragStart", frame.StartMoving)
+    frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
+    frame:SetScript("OnShow", render)
+    tinsert(UISpecialFrames, "GuildLockoutsFrame")
+
+    ---------------------------------------------------------------- header
+    local header = CreateFrame("Frame", nil, frame, "BackdropTemplate")
+    header:SetPoint("TOPLEFT", 1, -1)
+    header:SetPoint("TOPRIGHT", -1, -1)
+    header:SetHeight(HEADER_H)
+    header:SetBackdrop({ bgFile = WHITE })
+    header:SetBackdropColor(unpack(T.header))
+    local hline = header:CreateTexture(nil, "OVERLAY")
+    hline:SetPoint("BOTTOMLEFT")
+    hline:SetPoint("BOTTOMRIGHT")
+    hline:SetHeight(1)
+    hline:SetColorTexture(unpack(T.line))
+
+    local emblem = CreateFrame("Frame", nil, header, "BackdropTemplate")
+    emblem:SetSize(34, 34)
+    emblem:SetPoint("LEFT", 14, 0)
+    flatBackdrop(emblem, T.btn, T.gold)
+    local emblemText = emblem:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    emblemText:SetPoint("CENTER", 0, 1)
+    emblemText:SetText("GL")
+
+    local title = header:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", emblem, "TOPRIGHT", 10, -1)
+    title:SetText("Guild Lockouts")
+    local subtitle = header:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    subtitle:SetPoint("BOTTOMLEFT", emblem, "BOTTOMRIGHT", 10, 1)
+    subtitle:SetText("|cffffd100<Gentlemen Take Polaroids>|r  FOREVER RAID PLANNER")
+
+    -- Hiding our own frame directly always works, also in combat (the stock close button
+    -- goes through HideUIPanel, which can be blocked).
+    local close = flatButton(header)
+    close:SetSize(24, 24)
+    close:SetPoint("RIGHT", -12, 0)
+    close:SetText("X")
+    close:SetScript("OnClick", function() frame:Hide() end)
+
+    searchBox = CreateFrame("EditBox", nil, header, "BackdropTemplate")
+    searchBox:SetSize(200, 24)
+    searchBox:SetPoint("RIGHT", close, "LEFT", -12, 0)
+    flatBackdrop(searchBox, { 0.04, 0.035, 0.03, 1 }, T.line)
+    searchBox:SetFontObject("GameFontHighlightSmall")
+    searchBox:SetTextInsets(8, 8, 0, 0)
+    searchBox:SetAutoFocus(false)
+    searchBox:SetMaxLetters(40)
+    local placeholder = searchBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    placeholder:SetPoint("LEFT", 8, 0)
+    placeholder:SetText("Search everything...")
+    searchBox:SetScript("OnTextChanged", function(self)
+        local t = self:GetText() or ""
+        placeholder:SetShown(t == "")
+        searchText = strtrim(t):lower()
+        GL.Debounce("search", 0.15, render)
+    end)
+    searchBox:SetScript("OnEscapePressed", function(self)
+        if (self:GetText() or "") ~= "" then self:SetText("") else self:ClearFocus() end
+    end)
+    searchBox:SetScript("OnEnterPressed", searchBox.ClearFocus)
+    searchBox:SetScript("OnEditFocusGained", function(self) self:SetBackdropBorderColor(unpack(T.gold)) end)
+    searchBox:SetScript("OnEditFocusLost", function(self) self:SetBackdropBorderColor(unpack(T.line)) end)
+
+    local reset = flatButton(header)
+    reset:SetSize(54, 24)
+    reset:SetPoint("RIGHT", searchBox, "LEFT", -10, 0)
+    reset:SetText("Reset")
+    reset:SetScript("OnClick", function() StaticPopup_Show("GUILDLOCKOUTS_RESET") end)
+
+    local refresh = flatButton(header)
+    refresh:SetSize(64, 24)
+    refresh:SetPoint("RIGHT", reset, "LEFT", -6, 0)
+    refresh:SetText("Refresh")
+    refresh:SetScript("OnClick", function()
+        if RequestRaidInfo then RequestRaidInfo() end
+        GL.RefreshSelf()
+        GL.BroadcastSelf()
+        GL.Send("Q")
+        GL.Send("EQ")
+        local ch = GL.GroupChannel()
+        if ch then GL.Send("Q", ch) end
+        GL.RequestGuildRoster()
+    end)
+
+    ---------------------------------------------------------------- tab bar
+    local tabBar = CreateFrame("Frame", nil, frame, "BackdropTemplate")
+    tabBar:SetPoint("TOPLEFT", 1, -(HEADER_H + 1))
+    tabBar:SetPoint("TOPRIGHT", -1, -(HEADER_H + 1))
+    tabBar:SetHeight(TAB_H)
+    tabBar:SetBackdrop({ bgFile = WHITE })
+    tabBar:SetBackdropColor(unpack(T.side))
+    local tline = tabBar:CreateTexture(nil, "OVERLAY")
+    tline:SetPoint("BOTTOMLEFT")
+    tline:SetPoint("BOTTOMRIGHT")
+    tline:SetHeight(1)
+    tline:SetColorTexture(unpack(T.line))
+    local prevTab
+    for _, def in ipairs(TAB_ORDER) do
+        local t = makeTab(tabBar, def[2])
+        if prevTab then t:SetPoint("LEFT", prevTab, "RIGHT", 2, 0) else t:SetPoint("LEFT", 12, 0) end
+        t:SetScript("OnClick", function() setMode(def[1]) end)
+        tabs[def[1]] = t
+        prevTab = t
+    end
+
+    ---------------------------------------------------------------- sidebar
+    local side = CreateFrame("Frame", nil, frame, "BackdropTemplate")
+    side:SetPoint("TOPLEFT", 1, -(HEADER_H + TAB_H + 2))
+    side:SetPoint("BOTTOMLEFT", 1, BOTTOM_H)
+    side:SetWidth(SIDE_W)
+    side:SetBackdrop({ bgFile = WHITE })
+    side:SetBackdropColor(unpack(T.side))
+    local sline = side:CreateTexture(nil, "OVERLAY")
+    sline:SetPoint("TOPRIGHT")
+    sline:SetPoint("BOTTOMRIGHT")
+    sline:SetWidth(1)
+    sline:SetColorTexture(unpack(T.line))
+
+    local function panel(key)
+        local p = CreateFrame("Frame", nil, side)
+        p:SetAllPoints()
+        p:Hide()
+        sidePanels[key] = p
+        return p
+    end
+    local function caption(p, text, y)
+        local fs = p:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        fs:SetPoint("TOPLEFT", 12, y)
+        fs:SetText(text)
+        return fs
+    end
+    local function navGroup(p, group, title, defs, setter)
+        caption(p, title, -14)
+        for i, def in ipairs(defs) do
+            local it = navItem(p, def[2], -34 - (i - 1) * 26, function()
+                setter(def[1])
+                updateNav()
+                render()
+            end)
+            it.group, it.key = group, def[1]
+            navItems[#navItems + 1] = it
+        end
+    end
+
+    navGroup(panel("lockouts"), "lockouts", "SHOW",
+        { { "all", "All lockouts" }, { "raid", "Raids" }, { "dungeon", "Dungeons" } },
+        function(k) lockoutKind = k end)
+    navGroup(panel("events"), "events", "VIEW",
+        { { "all", "All events" }, { "mine", "Organizing" }, { "signed", "Signed up" } },
+        function(k) eventView = k end)
+
+    -- Guild filters
+    local gp = panel("guild")
+    caption(gp, "FILTERS", -14)
+    levelCheck = CreateFrame("CheckButton", nil, gp, "UICheckButtonTemplate")
+    levelCheck:SetSize(24, 24)
+    levelCheck:SetPoint("TOPLEFT", 6, -30)
+    levelCheck:SetScript("OnClick", function(self)
+        guildLevelOnly = self:GetChecked() and true or false
+        render()
+    end)
+    levelLabel = gp:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    levelLabel:SetPoint("LEFT", levelCheck, "RIGHT", 2, 0)
+    levelLabel:SetText("Level " .. GL.RAID_LEVEL .. "+ only")
+
+    local offlineCheck = CreateFrame("CheckButton", nil, gp, "UICheckButtonTemplate")
+    offlineCheck:SetSize(24, 24)
+    offlineCheck:SetPoint("TOPLEFT", 6, -54)
+    offlineCheck:SetScript("OnClick", function(self)
+        guildHideOffline = self:GetChecked() and true or false
+        render()
+    end)
+    local offlineLabel = gp:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    offlineLabel:SetPoint("LEFT", offlineCheck, "RIGHT", 2, 0)
+    offlineLabel:SetText("Hide offline")
+
+    caption(gp, "CLASS", -92)
+    classBtn = flatButton(gp)
+    classBtn:SetSize(146, 22)
+    classBtn:SetPoint("TOPLEFT", 12, -108)
+    classBtn:SetScript("OnClick", toggleClassMenu)
+
+    caption(gp, "ATTUNED", -142)
+    local attuneDefs = { { nil, "Any" } }
+    for _, a in ipairs(GL.ATTUNEMENTS) do attuneDefs[#attuneDefs + 1] = { a.id, a.label, a.pending } end
+    for i, def in ipairs(attuneDefs) do
+        local it = navItem(gp, def[2], -160 - (i - 1) * 26, function()
+            guildAttune = def[1]
+            updateGuildBar()
+            render()
+        end)
+        it.attuneId = def[1]
+        if def[3] then it:SetLocked("soon") end
+        attuneItems[#attuneItems + 1] = it
+    end
+
+    -- Group legend
+    local pp = panel("group")
+    caption(pp, "LEGEND", -14)
+    local legend = pp:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    legend:SetPoint("TOPLEFT", 12, -34)
+    legend:SetWidth(148)
+    legend:SetJustifyH("LEFT")
+    legend:SetText("|cff808080?|r  No add-on: lockouts and attunement are unknown.\n\n"
+        .. "|cffffffff~|r  Item level estimated by inspecting; needs range.\n\n"
+        .. "|cffff6060Red level|r  Below " .. GL.RAID_LEVEL .. ".")
+
+    -- Professions filter
+    local prp = panel("professions")
+    caption(prp, "PROFESSION", -14)
+    local profDefs = { { nil, "Any" } }
+    for _, n in ipairs(GL.PRIMARY_PROFS) do profDefs[#profDefs + 1] = { n, n } end
+    for i, def in ipairs(profDefs) do
+        local it = navItem(prp, def[2], -32 - (i - 1) * 24, function()
+            profFilter = def[1]
+            for _, o in ipairs(profItems) do o:SetActive(o.profName == profFilter) end
+            render()
+        end)
+        it.profName = def[1]
+        it:SetActive(def[1] == profFilter)
+        profItems[#profItems + 1] = it
+    end
+
+    ---------------------------------------------------------------- content
+    pageTitle = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    pageTitle:SetPoint("TOPLEFT", frame, "TOPLEFT", SIDE_W + 14, -(HEADER_H + TAB_H + 12))
+    pageDesc = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    pageDesc:SetPoint("TOPLEFT", frame, "TOPLEFT", SIDE_W + 14, -(HEADER_H + TAB_H + 34))
+    pageDesc:SetPoint("RIGHT", frame, "RIGHT", -150, 0)
+    pageDesc:SetJustifyH("LEFT")
+    pageDesc:SetWordWrap(false)
+
+    newEventBtn = flatButton(frame)
+    newEventBtn:SetSize(110, 24)
+    newEventBtn:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -28, -(HEADER_H + TAB_H + 12))
+    newEventBtn:SetText("+ New event")
+    newEventBtn:SetScript("OnClick", function() GL.ShowNewEvent() end)
+
+    scroll = CreateFrame("ScrollFrame", "GuildLockoutsScroll", frame, "UIPanelScrollFrameTemplate")
+    content = CreateFrame("Frame", nil, scroll)
+    content:SetSize(ROW_W, 1)
+    scroll:SetScrollChild(content)
+    scroll:SetScript("OnSizeChanged", function(self, w)
+        if w and w > 0 then content:SetWidth(w) end
+    end)
+
+    -- Guild column headers: click to sort.
+    guildBar = CreateFrame("Frame", nil, frame)
+    guildBar:SetHeight(20)
+    guildBar:SetPoint("TOPLEFT", frame, "TOPLEFT", SIDE_W + 12, -(HEADER_H + TAB_H + 54))
+    guildBar:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -28, -(HEADER_H + TAB_H + 54))
+    local barBg = guildBar:CreateTexture(nil, "BACKGROUND")
+    barBg:SetAllPoints()
+    barBg:SetColorTexture(1, 0.82, 0.1, 0.08)
+    local x = 0
+    for _, c in ipairs(GUILD_COLS) do
+        local key, label, w = c[1], c[2], c[3]
+        local b = CreateFrame("Button", nil, guildBar)
+        b:SetSize(w, 20)
+        b:SetPoint("LEFT", guildBar, "LEFT", x, 0)
+        b.fs = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        b.fs:SetPoint("LEFT", b, "LEFT", key == "name" and 16 or 0, 0)
+        local hl = b:CreateTexture(nil, "HIGHLIGHT")
+        hl:SetAllPoints()
+        hl:SetColorTexture(1, 1, 1, 0.12)
+        b.sortKey, b.label = key, label
+        b:SetScript("OnClick", function()
+            if guildSort.key == key then
+                guildSort.asc = not guildSort.asc
+            else
+                guildSort.key, guildSort.asc = key, true
+            end
+            updateGuildBar()
+            render()
+        end)
+        guildHeaderBtns[#guildHeaderBtns + 1] = b
+        x = x + w
+    end
+
+    classMenu = CreateFrame("Frame", nil, frame, "BackdropTemplate")
+    classMenu:SetSize(130, 20)
+    classMenu:SetFrameStrata("DIALOG")
+    classMenu:SetPoint("TOPLEFT", classBtn, "BOTTOMLEFT", 0, -2)
+    flatBackdrop(classMenu, { 0.1, 0.085, 0.07, 1 }, T.line)
+    classMenu.items = {}
+    classMenu:Hide()
+
+    ---------------------------------------------------------------- bottom bar
+    local bottom = CreateFrame("Frame", nil, frame, "BackdropTemplate")
+    bottom:SetPoint("BOTTOMLEFT", 1, 1)
+    bottom:SetPoint("BOTTOMRIGHT", -1, 1)
+    bottom:SetHeight(BOTTOM_H - 1)
+    bottom:SetBackdrop({ bgFile = WHITE })
+    bottom:SetBackdropColor(unpack(T.header))
+    local bline = bottom:CreateTexture(nil, "OVERLAY")
+    bline:SetPoint("TOPLEFT")
+    bline:SetPoint("TOPRIGHT")
+    bline:SetHeight(1)
+    bline:SetColorTexture(unpack(T.line))
+
+    frame.status = bottom:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    frame.status:SetPoint("LEFT", 12, 0)
+
+    -- "My role" selector: [Tank] [Healer] [DPS]
+    local prev
+    for _, role in ipairs({ "DPS", "HEALER", "TANK" }) do
+        local btn = flatButton(bottom)
+        btn:SetSize(64, 22)
+        if prev then btn:SetPoint("RIGHT", prev, "LEFT", -4, 0) else btn:SetPoint("RIGHT", -26, 0) end
+        btn:SetText(ROLE_LABEL[role])
+        btn:SetScript("OnClick", function() GL.SetRole(role) end)
+        roleButtons[role] = btn
+        prev = btn
+    end
+    local roleLabel = bottom:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    roleLabel:SetPoint("RIGHT", prev, "LEFT", -8, 0)
+    roleLabel:SetText("My role:")
+
+    local shareBtn = flatButton(bottom)
+    shareBtn:SetSize(80, 22)
+    shareBtn:SetPoint("RIGHT", roleLabel, "LEFT", -24, 0)
+    shareBtn:SetText("Share")
+    shareBtn:SetScript("OnClick", function() GL.ShowShare() end)
+    frame:HookScript("OnShow", updateRoleButtons)
+
+    -- Resize grip, bottom-right corner.
+    local grip = CreateFrame("Button", nil, frame)
+    grip:SetSize(16, 16)
+    grip:SetPoint("BOTTOMRIGHT", -2, 2)
+    grip:SetFrameLevel(bottom:GetFrameLevel() + 5)
+    grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+    grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+    grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+    grip:SetScript("OnMouseDown", function() frame:StartSizing("BOTTOMRIGHT") end)
+    grip:SetScript("OnMouseUp", function()
+        frame:StopMovingOrSizing()
+        if GL.db then GL.db.size = { math.floor(frame:GetWidth()), math.floor(frame:GetHeight()) } end
+    end)
+
+    updateGuildBar()
+    layoutForMode()
+    frame:Hide()
+end
+
+-- Clear everything we've cached about other players, then ask for fresh data.
+-- Events you organize yourself are kept (cancel them from the Events tab).
+function GL.ResetData()
+    wipe(GL.members)
+    wipe(GL.inspected)
+    for id, ev in pairs(GL.events) do
+        if ev.owner ~= GL.me then GL.events[id] = nil end
+    end
+    GL.RefreshSelf()
+    GL.BroadcastSelf()
+    GL.Send("Q")
+    GL.Send("EQ")
+    local ch = GL.GroupChannel()
+    if ch then GL.Send("Q", ch) end
+    GL.Print("Cached data cleared. Asking guild and group to send their data again.")
+    render()
+end
+
+StaticPopupDialogs["GUILDLOCKOUTS_RESET"] = {
+    text = "Clear all cached guild and group data, and events from other organizers?\n\nYour own events are kept. Online players with the add-on will send their data again.",
+    button1 = "Reset",
+    button2 = CANCEL,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    OnAccept = function() GL.ResetData() end,
+}
+
+---------------------------------------------------------------------------
+-- New event dialog (used by the Events tab and by lockout groups)
+---------------------------------------------------------------------------
+
+-- Raids on Forever per Wowhead. "Presets" cycles through them; the box is free text too.
+local RAID_PRESETS = { "Onyxia's Lair", "Hyjal Summit", "Barrow Deeps" }
+local MONTH_DAYS = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
+
+local function daysInMonth(month, year)
+    if month == 2 and (year % 4 == 0 and (year % 100 ~= 0 or year % 400 == 0)) then return 29 end
+    return MONTH_DAYS[month]
+end
+
+-- Current date/time on the realm (server) clock.
+local function serverNow()
+    if C_DateAndTime and C_DateAndTime.GetCurrentCalendarTime then
+        local t = C_DateAndTime.GetCurrentCalendarTime()
+        if t and t.year then
+            return { year = t.year, month = t.month, day = t.monthDay, hour = t.hour, min = t.minute }
+        end
+    end
+    local h, m = GetGameTime()
+    local d = date("*t") -- fallback: local date with the server hour/minute
+    return { year = d.year, month = d.month, day = d.day, hour = h, min = m }
+end
+
+local function stamp(s)
+    return time({ year = s.year, month = s.month, day = s.day, hour = s.hour, min = s.min, sec = 0 })
+end
+
+-- Server-time selection -> real epoch time (the difference to "server now" is clock independent).
+local function selToEpoch(s)
+    return time() + (stamp(s) - stamp(serverNow()))
+end
+
+local function selText(s)
+    local noon = time({ year = s.year, month = s.month, day = s.day, hour = 12 })
+    return ("%s %d %s %d, %02d:%02d server time"):format(
+        date("%a", noon), s.day, date("%b", noon), s.year, s.hour, s.min)
+end
+
+local function fmtIn(t)
+    local left = t - time()
+    if left <= 0 then return "now" end
+    local d, h, m = math.floor(left / 86400), math.floor((left % 86400) / 3600), math.floor((left % 3600) / 60)
+    if d > 0 then return ("in %dd %dh"):format(d, h) end
+    if h > 0 then return ("in %dh %dm"):format(h, m) end
+    return ("in %dm"):format(m)
+end
+GL.FmtIn = fmtIn
+
+local newDlg, instBox, summary, ddMenu
+local sel = {}
+local ddButtons = {}
+
+-- Small shared popup of numbers, laid out in columns of 8.
+local function openMenu(anchor, options, current, onPick)
+    if not ddMenu then
+        ddMenu = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
+        ddMenu:SetFrameStrata("FULLSCREEN_DIALOG")
+        ddMenu:SetBackdrop({
+            bgFile = "Interface\\Buttons\\WHITE8X8",
+            edgeFile = "Interface\\Buttons\\WHITE8X8",
+            edgeSize = 1,
+        })
+        ddMenu:SetBackdropColor(0.1, 0.1, 0.13, 1)
+        ddMenu:SetBackdropBorderColor(0, 0, 0, 1)
+        ddMenu.items = {}
+    end
+    if ddMenu:IsShown() and ddMenu.anchor == anchor then ddMenu:Hide() return end
+    ddMenu.anchor = anchor
+
+    local ROWS, W, H = 8, 44, 18
+    for i, opt in ipairs(options) do
+        local it = ddMenu.items[i]
+        if not it then
+            it = CreateFrame("Button", nil, ddMenu)
+            it:SetSize(W, H)
+            it.text = it:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            it.text:SetPoint("CENTER")
+            local hl = it:CreateTexture(nil, "HIGHLIGHT")
+            hl:SetAllPoints()
+            hl:SetColorTexture(1, 1, 1, 0.15)
+            ddMenu.items[i] = it
+        end
+        it:ClearAllPoints()
+        it:SetPoint("TOPLEFT", ddMenu, "TOPLEFT", 2 + math.floor((i - 1) / ROWS) * W, -2 - ((i - 1) % ROWS) * H)
+        it.text:SetText(opt.label == current and ("|cff40ff40" .. opt.label .. "|r") or opt.label)
+        it:SetScript("OnClick", function()
+            ddMenu:Hide()
+            onPick(opt.value)
+        end)
+        it:Show()
+    end
+    for i = #options + 1, #ddMenu.items do ddMenu.items[i]:Hide() end
+    ddMenu:SetSize(math.ceil(#options / ROWS) * W + 4, math.min(#options, ROWS) * H + 4)
+    ddMenu:ClearAllPoints()
+    ddMenu:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -2)
+    ddMenu:Show()
+end
+
+local function range(from, to, step, fmt)
+    local out = {}
+    for v = from, to, step or 1 do
+        out[#out + 1] = { label = (fmt or "%d"):format(v), value = v }
+    end
+    return out
+end
+
+local FIELDS = {
+    { key = "day", label = "Day", w = 50, fmt = "%d", opts = function() return range(1, daysInMonth(sel.month, sel.year)) end },
+    { key = "month", label = "Month", w = 50, fmt = "%d", opts = function() return range(1, 12) end },
+    { key = "year", label = "Year", w = 62, fmt = "%d", opts = function()
+        local y = serverNow().year
+        return range(y, y + 1)
+    end },
+    { key = "hour", label = "Hour", w = 50, fmt = "%02d", opts = function() return range(0, 23, 1, "%02d") end, gap = 22 },
+    { key = "min", label = "Min", w = 50, fmt = "%02d", opts = function() return range(0, 55, 5, "%02d") end },
+}
+
+local function refreshDialog()
+    sel.day = math.min(sel.day, daysInMonth(sel.month, sel.year)) -- e.g. 31 -> 30 when month changes
+    for _, f in ipairs(FIELDS) do
+        ddButtons[f.key]:SetText(f.fmt:format(sel[f.key]))
+    end
+    local at = selToEpoch(sel)
+    local localTime = date("%a %d %b, %H:%M", at)
+    local line = ("%s\nYour local time: %s  |cff808080(%s)|r"):format(selText(sel), localTime, fmtIn(at))
+    if at <= time() then line = "|cffff6060" .. line .. "  - in the past|r" end
+    summary:SetText(line)
+end
+
+local function createFromDialog()
+    local instance = strtrim(instBox:GetText() or "")
+    if instance == "" then
+        GL.Print("Enter the raid or dungeon name first.")
+        return
+    end
+    local at = selToEpoch(sel)
+    if at <= time() then
+        GL.Print("That date and time is in the past.")
+        return
+    end
+    if newDlg.resetAt and at >= newDlg.resetAt then
+        GL.Print("That is after the lockout resets (" .. date("%a %d %b, %H:%M", newDlg.resetAt) .. " your time).")
+        return
+    end
+    GL.CreateEvent(instance, newDlg.resetAt, selText(sel), at)
+    newDlg:Hide()
+    setMode("events")
+end
+
+local function buildNewEventDialog()
+    newDlg = CreateFrame("Frame", "GuildLockoutsNewEvent", UIParent, "BackdropTemplate")
+    newDlg:SetSize(380, 250)
+    newDlg:SetPoint("CENTER")
+    newDlg:SetFrameStrata("DIALOG")
+    newDlg:EnableMouse(true)
+    newDlg:SetBackdrop({
+        bgFile = "Interface\\Buttons\\WHITE8X8",
+        edgeFile = "Interface\\Buttons\\WHITE8X8",
+        edgeSize = 1,
+    })
+    newDlg:SetBackdropColor(0.07, 0.07, 0.09, 0.98)
+    newDlg:SetBackdropBorderColor(0, 0, 0, 1)
+    newDlg:SetScript("OnHide", function() if ddMenu then ddMenu:Hide() end end)
+    tinsert(UISpecialFrames, "GuildLockoutsNewEvent")
+
+    local title = newDlg:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", 14, -12)
+    title:SetText("New event")
+
+    local l1 = newDlg:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    l1:SetPoint("TOPLEFT", 16, -44)
+    l1:SetText("Raid or dungeon")
+
+    instBox = CreateFrame("EditBox", nil, newDlg, "InputBoxTemplate")
+    instBox:SetSize(240, 20)
+    instBox:SetPoint("TOPLEFT", 22, -62)
+    instBox:SetAutoFocus(false)
+    instBox:SetMaxLetters(40)
+    instBox:SetScript("OnEscapePressed", instBox.ClearFocus)
+    instBox:SetScript("OnEnterPressed", instBox.ClearFocus)
+
+    local presets = flatButton(newDlg)
+    presets:SetSize(80, 22)
+    presets:SetPoint("LEFT", instBox, "RIGHT", 8, 0)
+    presets:SetText("Presets")
+    presets:SetScript("OnClick", function()
+        local cur, nxt = instBox:GetText(), 1
+        for i, name in ipairs(RAID_PRESETS) do
+            if name == cur then nxt = i % #RAID_PRESETS + 1 end
+        end
+        instBox:SetText(RAID_PRESETS[nxt])
+    end)
+
+    local l2 = newDlg:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    l2:SetPoint("TOPLEFT", 16, -96)
+    l2:SetText("Date and time (server time)")
+
+    local prev
+    for _, f in ipairs(FIELDS) do
+        local btn = flatButton(newDlg)
+        btn:SetSize(f.w, 22)
+        if prev then
+            btn:SetPoint("LEFT", prev, "RIGHT", f.gap or 4, 0)
+        else
+            btn:SetPoint("TOPLEFT", 22, -130)
+        end
+        local cap = newDlg:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        cap:SetPoint("BOTTOM", btn, "TOP", 0, 2)
+        cap:SetText(f.label)
+        btn:SetScript("OnClick", function(self)
+            openMenu(self, f.opts(), f.fmt:format(sel[f.key]), function(v)
+                sel[f.key] = v
+                refreshDialog()
+            end)
+        end)
+        ddButtons[f.key] = btn
+        prev = btn
+    end
+
+    summary = newDlg:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    summary:SetPoint("TOPLEFT", 16, -166)
+    summary:SetWidth(348)
+    summary:SetJustifyH("LEFT")
+
+    local create = flatButton(newDlg)
+    create:SetSize(100, 22)
+    create:SetPoint("BOTTOMRIGHT", -120, 14)
+    create:SetText("Create")
+    create:SetScript("OnClick", createFromDialog)
+
+    local cancel = flatButton(newDlg)
+    cancel:SetSize(100, 22)
+    cancel:SetPoint("BOTTOMRIGHT", -14, 14)
+    cancel:SetText("Cancel")
+    cancel:SetScript("OnClick", function() newDlg:Hide() end)
+
+    newDlg:Hide()
+end
+
+-- instance/resetAt are given when starting from a lockout group.
+-- With no resetAt it's a manual event, which ends 6 hours after it starts.
+function GL.ShowNewEvent(instance, resetAt)
+    if not newDlg then buildNewEventDialog() end
+    newDlg.resetAt = resetAt
+    instBox:SetText(instance or RAID_PRESETS[1])
+
+    local now = serverNow()
+    sel.day, sel.month, sel.year, sel.hour, sel.min = now.day, now.month, now.year, 20, 0
+    if selToEpoch(sel) <= time() then -- 20:00 already passed today: default to tomorrow
+        local d = date("*t", time({ year = now.year, month = now.month, day = now.day + 1, hour = 12 }))
+        sel.day, sel.month, sel.year = d.day, d.month, d.year
+    end
+    refreshDialog()
+    newDlg:Show()
+end
+
+---------------------------------------------------------------------------
+-- Slash commands
+---------------------------------------------------------------------------
+
+function GL.Toggle()
+    if not frame then build() end
+    frame:SetShown(not frame:IsShown())
+end
+
+function GL.OpenEvents()
+    if not frame then build() end
+    frame:Show()
+    setMode("events")
+end
+
+SLASH_GUILDLOCKOUTS1 = "/glk"
+SLASH_GUILDLOCKOUTS2 = "/guildlockouts"
+SlashCmdList.GUILDLOCKOUTS = function(msg)
+    local rawArg = (msg or ""):match("^%S+%s+(%S+)") -- keeps the original case (links)
+    msg = strlower(strtrim(msg or ""))
+    local cmd, arg = msg:match("^(%S*)%s*(%S*)")
+    if cmd == "shareurl" then
+        GL.SetShareUrl(rawArg)
+    elseif cmd == "share" then
+        GL.ShowShare()
+    elseif cmd == "minimap" then
+        GL.ToggleMinimap()
+    elseif cmd == "remind" then
+        GL.ToggleReminders()
+    elseif cmd == "attendance" then
+        GL.PrintAttendance()
+    elseif cmd == "role" then
+        local map = { tank = "TANK", healer = "HEALER", heal = "HEALER", dps = "DPS" }
+        if map[arg] then
+            GL.SetRole(map[arg])
+            GL.Print("Role set to " .. ROLE_LABEL[map[arg]])
+        else
+            GL.Print("Usage: /glk role tank|healer|dps")
+        end
+    elseif cmd == "reset" then
+        GL.ResetData()
+    elseif cmd == "test" then
+        -- Fake guild members so the UI can be checked without other players.
+        local now = time()
+        local fakes = {
+            { "Testtank-Realm", "WARRIOR", "TANK", 61 },
+            { "Testheal-Realm", "PRIEST", "HEALER", 58 },
+            { "Testmage-Realm", "MAGE", "DPS", 60 },
+            { "Testrogue-Realm", "ROGUE", "DPS", 57 },
+        }
+        for _, f in ipairs(fakes) do
+            GL.members[f[1]] = {
+                class = f[2], role = f[3], ilvl = f[4], seen = now,
+                lockouts = { { name = "Onyxia's Lair", id = 1, resetAt = now + 3 * 86400 + 120, diff = "", isRaid = true, max = 40, prog = "" } },
+            }
+        end
+        GL.Print("Added 4 fake members with an Onyxia lockout. Use /glk reset to clear.")
+        if not frame then build() end
+        frame:Show()
+        render()
+    elseif cmd == "debug" then
+        local m = GL.members[GL.me]
+        GL.Print(("me=%s guild=%s saves=%d ilvl=%s"):format(
+            tostring(GL.me), tostring(IsInGuild()), m and #m.lockouts or -1, tostring(m and m.ilvl)))
+        for i = 1, (GetNumSavedInstances and GetNumSavedInstances() or 0) do
+            GL.Print(i, GetSavedInstanceInfo(i))
+        end
+        -- How names look: our own key vs. what the game reports.
+        GL.Print(("UnitName=%q normalizedRealm=%q realm=%q"):format(
+            tostring(UnitName("player")),
+            tostring(GetNormalizedRealmName and GetNormalizedRealmName()),
+            tostring(GetRealmName and GetRealmName())))
+        for i = 1, math.min(3, GetNumGuildMembers() or 0) do
+            GL.Print(("roster[%d]=%q -> key=%q"):format(i, tostring((GetGuildRosterInfo(i))), tostring(GL.Key((GetGuildRosterInfo(i))))))
+        end
+    elseif cmd == "skills" then
+        GL.Print("GetProfessions=" .. tostring(GetProfessions ~= nil)
+            .. " GetNumSkillLines=" .. tostring(GetNumSkillLines ~= nil)
+            .. " C_TradeSkillUI=" .. tostring(C_TradeSkillUI ~= nil))
+        if GetNumSkillLines and GetSkillLineInfo then
+            for i = 1, GetNumSkillLines() do
+                GL.Print(i, GetSkillLineInfo(i))
+            end
+        end
+        if GetProfessions then
+            GL.Print("GetProfessions:", GetProfessions())
+            for _, idx in pairs({ GetProfessions() }) do
+                if idx then GL.Print("  info[" .. idx .. "]", GetProfessionInfo(idx)) end
+            end
+        end
+        local m = GL.members[GL.me]
+        GL.Print("stored: " .. (m and m.profs and GL.ProfsString(m.profs) or "nil"))
+    elseif cmd == "refresh" then
+        if RequestRaidInfo then RequestRaidInfo() end
+        GL.Hello()
+    else
+        if not frame then build() end
+        frame:SetShown(not frame:IsShown())
+    end
+end
