@@ -120,6 +120,30 @@ local function readProfessions()
     return out
 end
 
+-- Raids on Forever (per Wowhead). Used for the "Saved to" filter; any other raid that shows
+-- up in someone's saves is added to the filter automatically.
+GL.RAIDS = { "Onyxia's Lair", "Hyjal Summit", "Barrow Deeps" }
+
+-- "Onyxia's Lair" -> "onyxiaslair", so small spelling differences still match.
+function GL.NormRaid(name)
+    return (tostring(name or ""):lower():gsub("[^%w]", ""))
+end
+
+-- Is this member saved to the raid (unexpired lockout)?
+function GL.IsSavedTo(m, raid)
+    if not m then return false end
+    local want, now = GL.NormRaid(raid), time()
+    for _, l in ipairs(m.lockouts or {}) do
+        if l.resetAt > now then
+            local have = GL.NormRaid(l.name)
+            if have ~= "" and (have == want or have:find(want, 1, true) or want:find(have, 1, true)) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 local function questDone(id)
     if C_QuestLog and C_QuestLog.IsQuestFlaggedCompleted then
         return C_QuestLog.IsQuestFlaggedCompleted(id)

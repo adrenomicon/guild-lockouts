@@ -3,6 +3,7 @@ local ADDON, GL = ...
 local ROW_H, ROW_W = 20, 640
 local mode = "lockouts"
 local frame, content, scroll, guildBar, classBtn, classMenu, levelCheck, levelLabel
+local savedBtn, groupSavedBtn, savedMenu
 local pageTitle, pageDesc, newEventBtn, searchBox
 local guildHeaderBtns = {}
 local rows = {}
@@ -338,7 +339,8 @@ local guildSort = { key = "online", asc = true } -- for "online", asc = online f
 local guildClass = nil                            -- class file name or nil for all
 local guildLevelOnly = false                      -- only characters at GL.RAID_LEVEL or above
 local guildHideOffline = false                    -- hide members who are offline
-local guildAttune = nil                           -- attunement id (e.g. "ONY") or nil for any
+local guildSaved = nil                             -- raid name the member must be saved to, or nil
+local guildAttune = nil                          -- attunement id (e.g. "ONY") or nil for any
 local attuneItems = {}                            -- sidebar entries: Any, Onyxia, Ragnaros, BWL
 
 -- Role the player picked (Tank/Healer/DPS). "?" = no add-on data from that player.
@@ -413,6 +415,7 @@ local function buildGuildRows()
                 and (not guildLevelOnly or lvl >= GL.RAID_LEVEL)
                 and (not guildHideOffline or isOnline)
                 and (not guildAttune or GL.IsAttuned(m, guildAttune))
+                and (not guildSaved or GL.IsSavedTo(m, guildSaved))
             if pass then
                 local e = {
                     key = key, level = lvl, class = classFile, classLoc = classDisplay,
@@ -520,6 +523,19 @@ local function buildGroupRows()
             w = { 600 },
         }
     end
+    if guildSaved then
+        local nSaved, nFree, nUnknown = 0, 0, 0
+        for _, e in ipairs(list) do
+            if not e.m then nUnknown = nUnknown + 1
+            elseif GL.IsSavedTo(e.m, guildSaved) then nSaved = nSaved + 1
+            else nFree = nFree + 1 end
+        end
+        out[#out + 1] = {
+            cols = { ("    %s: |cffff6060%d already saved|r   |cff40ff40%d free|r   |cff808080%d unknown|r"):format(
+                guildSaved, nSaved, nFree, nUnknown) },
+            w = { 600 },
+        }
+    end
     if not IsInGroup() then
         out[#out + 1] = { cols = { "|cff808080You are not in a group. Invite players and they will show up here.|r" }, w = { 600 } }
     end
@@ -553,6 +569,10 @@ local function buildGroupRows()
                         l.name, math.floor(left / 86400), math.floor((left % 86400) / 3600))
                 end
                 saved = table.concat(parts, ", ")
+            end
+            -- With a raid picked in the sidebar, say clearly who can still enter it.
+            if guildSaved then
+                saved = (GL.IsSavedTo(e.m, guildSaved) and "|cffff6060SAVED|r  " or "|cff40ff40free|r  ") .. saved
             end
         end
 
@@ -829,6 +849,8 @@ local function updateGuildBar()
         b.fs:SetText(b.label .. arrow)
     end
     classBtn:SetText(guildClass and ("Class: " .. className(guildClass)) or "Class: All")
+    savedBtn:SetText(guildSaved or "Any raid")
+    groupSavedBtn:SetText(guildSaved or "Any raid")
     for _, it in ipairs(attuneItems) do
         it:SetActive(it.attuneId == guildAttune) -- "Any" has attuneId nil
     end
@@ -852,6 +874,7 @@ end
 
 local function toggleClassMenu()
     if classMenu:IsShown() then classMenu:Hide() return end
+    savedMenu:Hide()
 
     local classes = {}
     for i = 1, (GetNumGuildMembers() or 0) do
@@ -877,6 +900,63 @@ local function toggleClassMenu()
     for i = #list + 1, #classMenu.items do classMenu.items[i]:Hide() end
     classMenu:SetHeight(#list * 18 + 4)
     classMenu:Show()
+end
+
+-- "Saved to" filter: every raid we know about, plus any other raid name seen in members' saves.
+local function savedMenuItem(i)
+    local it = savedMenu.items[i]
+    if it then return it end
+    it = CreateFrame("Button", nil, savedMenu)
+    it:SetSize(146, 18)
+    it:SetPoint("TOPLEFT", savedMenu, "TOPLEFT", 2, -2 - (i - 1) * 18)
+    it.text = it:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    it.text:SetPoint("LEFT", 4, 0)
+    local hl = it:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints()
+    hl:SetColorTexture(1, 1, 1, 0.15)
+    savedMenu.items[i] = it
+    return it
+end
+
+-- anchor: the button that opened the menu (Guild or Group sidebar); the pick is shared by both tabs.
+local function toggleSavedMenu(anchor)
+    if savedMenu:IsShown() and savedMenu.anchor == anchor then savedMenu:Hide() return end
+    classMenu:Hide()
+    savedMenu.anchor = anchor
+    savedMenu:ClearAllPoints()
+    savedMenu:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -2)
+
+    local list, have = { { name = nil, label = "Any raid" } }, {}
+    for _, r in ipairs(GL.RAIDS) do
+        list[#list + 1] = { name = r, label = r }
+        have[GL.NormRaid(r)] = true
+    end
+    local extra = {}
+    for _, m in pairs(GL.members) do
+        for _, l in ipairs(m.lockouts or {}) do
+            if l.isRaid and not have[GL.NormRaid(l.name)] then
+                have[GL.NormRaid(l.name)] = true
+                extra[#extra + 1] = l.name
+            end
+        end
+    end
+    table.sort(extra)
+    for _, n in ipairs(extra) do list[#list + 1] = { name = n, label = n } end
+
+    for i, e in ipairs(list) do
+        local it = savedMenuItem(i)
+        it.text:SetText(e.label == guildSaved and ("|cff40ff40" .. e.label .. "|r") or e.label)
+        it:SetScript("OnClick", function()
+            guildSaved = e.name
+            savedMenu:Hide()
+            updateGuildBar()
+            render()
+        end)
+        it:Show()
+    end
+    for i = #list + 1, #savedMenu.items do savedMenu.items[i]:Hide() end
+    savedMenu:SetHeight(#list * 18 + 4)
+    savedMenu:Show()
 end
 
 local PAGES = {
@@ -905,6 +985,7 @@ local function layoutForMode()
     for m, p in pairs(sidePanels) do p:SetShown(m == mode) end
     for m, t in pairs(tabs) do t:SetActive(m == mode) end
     newEventBtn:SetShown(mode == "events")
+    savedMenu:Hide()
     if not g then classMenu:Hide() end
     pageTitle:SetText(PAGES[mode][1])
     pageDesc:SetText(PAGES[mode][2])
@@ -1122,11 +1203,17 @@ local function build()
     classBtn:SetPoint("TOPLEFT", 12, -108)
     classBtn:SetScript("OnClick", toggleClassMenu)
 
-    caption(gp, "ATTUNED", -142)
+    caption(gp, "SAVED TO", -142)
+    savedBtn = flatButton(gp)
+    savedBtn:SetSize(146, 22)
+    savedBtn:SetPoint("TOPLEFT", 12, -158)
+    savedBtn:SetScript("OnClick", function() toggleSavedMenu(savedBtn) end)
+
+    caption(gp, "ATTUNED", -192)
     local attuneDefs = { { nil, "Any" } }
     for _, a in ipairs(GL.ATTUNEMENTS) do attuneDefs[#attuneDefs + 1] = { a.id, a.label, a.pending } end
     for i, def in ipairs(attuneDefs) do
-        local it = navItem(gp, def[2], -160 - (i - 1) * 26, function()
+        local it = navItem(gp, def[2], -210 - (i - 1) * 26, function()
             guildAttune = def[1]
             updateGuildBar()
             render()
@@ -1138,14 +1225,21 @@ local function build()
 
     -- Group legend
     local pp = panel("group")
-    caption(pp, "LEGEND", -14)
+    caption(pp, "SAVED TO", -14)
+    groupSavedBtn = flatButton(pp)
+    groupSavedBtn:SetSize(146, 22)
+    groupSavedBtn:SetPoint("TOPLEFT", 12, -30)
+    groupSavedBtn:SetScript("OnClick", function() toggleSavedMenu(groupSavedBtn) end)
+
+    caption(pp, "LEGEND", -72)
     local legend = pp:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    legend:SetPoint("TOPLEFT", 12, -34)
+    legend:SetPoint("TOPLEFT", 12, -92)
     legend:SetWidth(148)
     legend:SetJustifyH("LEFT")
     legend:SetText("|cff808080?|r  No add-on: lockouts and attunement are unknown.\n\n"
         .. "|cffffffff~|r  Item level estimated by inspecting; needs range.\n\n"
-        .. "|cffff6060Red level|r  Below " .. GL.RAID_LEVEL .. ".")
+        .. "|cffff6060Red level|r  Below " .. GL.RAID_LEVEL .. ".\n\n"
+        .. "|cffff6060SAVED|r / |cff40ff40free|r  Pick a raid under Saved to.")
 
     -- Professions filter
     local prp = panel("professions")
@@ -1226,6 +1320,14 @@ local function build()
     flatBackdrop(classMenu, { 0.1, 0.085, 0.07, 1 }, T.line)
     classMenu.items = {}
     classMenu:Hide()
+
+    savedMenu = CreateFrame("Frame", nil, frame, "BackdropTemplate")
+    savedMenu:SetSize(150, 20)
+    savedMenu:SetFrameStrata("DIALOG")
+    savedMenu:SetPoint("TOPLEFT", savedBtn, "BOTTOMLEFT", 0, -2)
+    flatBackdrop(savedMenu, { 0.1, 0.085, 0.07, 1 }, T.line)
+    savedMenu.items = {}
+    savedMenu:Hide()
 
     ---------------------------------------------------------------- bottom bar
     local bottom = CreateFrame("Frame", nil, frame, "BackdropTemplate")

@@ -2,7 +2,7 @@ local ADDON, GL = ...
 _G.GuildLockouts = GL
 
 GL.PREFIX = "GLKS"
-GL.VERSION = "0.2.2"
+GL.VERSION = "0.2.3"
 GL.handlers = {}
 GL.members = {}
 GL.events = {}
@@ -22,6 +22,9 @@ function GL.Key(name)
         end
         if realm and realm ~= "" then name = name .. "-" .. realm end
     end
+    -- Our own character can be spelled several ways ("Name", "Name-Realm", "Name Realm").
+    -- Always use the one key, otherwise we show up twice.
+    if GL.me and name ~= GL.me and GL.IsMe and GL.IsMe(name) then return GL.me end
     return name
 end
 
@@ -87,6 +90,19 @@ end
 
 function onEvent.PLAYER_LOGIN()
     GL.me = GL.Key(UnitName("player"))
+    -- Drop copies of ourselves cached under another spelling by older versions.
+    for key in pairs(GL.members) do
+        if key ~= GL.me and GL.IsMe(key) then GL.members[key] = nil end
+    end
+    for _, ev in pairs(GL.events) do
+        for key in pairs(ev.roster or {}) do
+            if key ~= GL.me and GL.IsMe(key) then
+                ev.roster[GL.me] = ev.roster[GL.me] or ev.roster[key]
+                ev.roster[key] = nil
+            end
+        end
+        if ev.owner ~= GL.me and GL.IsMe(ev.owner) then ev.owner = GL.me end
+    end
     if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
         C_ChatInfo.RegisterAddonMessagePrefix(GL.PREFIX)
     elseif RegisterAddonMessagePrefix then
