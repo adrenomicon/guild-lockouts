@@ -1,6 +1,6 @@
 # Guild Lockouts
 
-A World of Warcraft: Forever add-on for the guild **<Gentlemen Take Polaroids>**.
+A World of Warcraft: Forever add-on for our guild &lt;Gentlemen Take Polaroids&gt;.
 Shows raid and dungeon lockouts of guild members, lines up resets, and helps organize
 events: signups, roles, item level, attunement, professions, and a roster check
 before you invite.
