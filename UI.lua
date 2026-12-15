@@ -1828,6 +1828,7 @@ local function buildInfoTab()
         "|cffffd21a/glk role|r tank|healer|dps  Set your role",
         "|cffffd21a/glk minimap|r  Show or hide the minimap button",
         "|cffffd21a/glk remind|r  Event reminders and popups on or off",
+        "|cffffd21a/glk attune|r  Announce finished attunements to guild chat on or off",
         "|cffffd21a/glk attendance|r  Attendance of your events",
         "|cffffd21a/glk share|r  Download link for guildmates",
         "|cffffd21a/glk refresh|r  Ask everyone for fresh data",
@@ -4172,6 +4173,30 @@ SlashCmdList.GUILDLOCKOUTS = function(msg)
         GL.ToggleMinimap()
     elseif cmd == "remind" then
         GL.ToggleReminders()
+    elseif cmd == "attune" then
+        GL.ToggleAttuneAnnounce()
+    elseif cmd == "attuneinfo" then
+        local m = GL.members[GL.me]
+        GL.Print("Attunement check for " .. GL.Short(GL.me) .. " (add-on data: " .. tostring(m and m.attune) .. ")")
+        for _, a in ipairs(GL.ACTIVE_ATTUNEMENTS) do
+            local done = GL.db.attuneDone and GL.db.attuneDone[GL.me .. "|" .. a.id]
+            GL.Print(("%s: %s, announced before: %s"):format(a.label, GL.IsAttuned(m, a.id) and "attuned" or "NOT attuned",
+                done and date("%d.%m %H:%M", done) or "no"))
+            for _, line in ipairs(GL.AttuneDebug(a)) do GL.Print("  " .. line) end
+        end
+        GL.Print("Announcements are " .. (GL.db.noAttuneAnnounce and "off" or "on")
+            .. ". /glk attunereset forgets the announced mark and posts once if you are attuned.")
+    elseif cmd == "attunereset" then
+        GL.db.attuneDone = GL.db.attuneDone or {}
+        for _, a in ipairs(GL.ACTIVE_ATTUNEMENTS) do GL.db.attuneDone[GL.me .. "|" .. a.id] = nil end
+        GL.attuneQuietUntil = 0
+        GL.RefreshSelf()
+        GL.CheckAttuneAnnounce()
+        GL.Print("Announced marks cleared.")
+    elseif cmd == "attunetest" then
+        -- Shows the message only to you, to see what the guild would read.
+        local a = GL.ACTIVE_ATTUNEMENTS[1]
+        GL.Print(("[Guild Lockouts] %s has completed the %s attunement!"):format(GL.Short(GL.me), a and a.label or "Onyxia"))
     elseif cmd == "attendance" then
         GL.PrintAttendance()
     elseif cmd == "role" then

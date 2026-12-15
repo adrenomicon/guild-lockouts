@@ -2,7 +2,7 @@ local ADDON, GL = ...
 _G.GuildLockouts = GL
 
 GL.PREFIX = "GLKS"
-GL.VERSION = "0.4.4"
+GL.VERSION = "0.4.5"
 GL.handlers = {}
 GL.members = {}
 GL.events = {}
@@ -144,6 +144,10 @@ function onEvent.PLAYER_LOGIN()
     prevGroupSize = GetNumGroupMembers and GetNumGroupMembers() or 0
     if RequestRaidInfo then RequestRaidInfo() end
     GL.RefreshSelf()
+    -- What is already done at login is only noted, never announced (item and quest data load a bit late).
+    GL.attuneQuietUntil = GetTime() + 20
+    if GL.CheckAttuneAnnounce then GL.CheckAttuneAnnounce() end
+    C_Timer.After(21, function() if GL.CheckAttuneAnnounce then GL.CheckAttuneAnnounce() end end)
     C_Timer.After(6, GL.Hello)
 end
 
@@ -203,6 +207,7 @@ local function recheckSelf()
             or GL.ProfsString(new.profs) ~= oldProfs) then
             GL.BroadcastSelf()
         end
+        if GL.CheckAttuneAnnounce then GL.CheckAttuneAnnounce() end
     end)
 end
 -- Skill level-ups (and learning/dropping a profession). Ignore the echo of our own

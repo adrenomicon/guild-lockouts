@@ -145,6 +145,7 @@ other raid that shows up in a member's saves.
 | `/glk role tank\|healer\|dps` | Set your role (also the buttons in the window) |
 | `/glk minimap` | Show or hide the minimap button (drag it to move; hover it for the next event, waiting requests and your next reset) |
 | `/glk remind` | Turn event reminders, new-event popups and new-request popups on or off |
+| `/glk attune` | Turn the guild chat announcement of a completed attunement on or off (on by default; one message per attunement and character) |
 | `/glk attendance` | Print attendance of players on your events |
 | `/glk share` | Show the download link to give to guildmates |
 | `/glk refresh` | Ask everyone for fresh data |

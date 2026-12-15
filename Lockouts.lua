@@ -166,6 +166,18 @@ local function isAttuned(a)
     return false
 end
 
+-- For /glk attuneinfo: what the add-on sees for one attunement.
+function GL.AttuneDebug(a)
+    local out = {}
+    for _, q in ipairs(a.quests or {}) do
+        out[#out + 1] = ("quest %d: %s"):format(q, questDone(q) and "done" or "not done")
+    end
+    for _, i in ipairs(a.items or {}) do
+        out[#out + 1] = ("item %d in your bags or on you: %d"):format(i, itemCount(i))
+    end
+    return out
+end
+
 -- m.attune is a comma list of attunement ids, e.g. "ONY".
 function GL.IsAttuned(m, id)
     return m and m.attune and ("," .. m.attune .. ","):find("," .. id .. ",", 1, true) ~= nil or false

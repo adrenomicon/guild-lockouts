@@ -261,6 +261,37 @@ end
 
 GL.ShowAlert = showAlert
 
+---------------------------------------------------------------------------
+-- Attunement completed: tell the guild
+---------------------------------------------------------------------------
+
+-- Called after our own data was refreshed. An attunement that is newly complete is announced
+-- once per character; what was already complete when the game started is only remembered.
+function GL.CheckAttuneAnnounce()
+    if not GL.db or not GL.me then return end
+    local m = GL.members[GL.me]
+    if not m or m.attune == nil then return end
+    GL.db.attuneDone = GL.db.attuneDone or {}
+    local quiet = GetTime() < (GL.attuneQuietUntil or 0)
+    for _, a in ipairs(GL.ACTIVE_ATTUNEMENTS) do
+        local key = GL.me .. "|" .. a.id
+        if GL.IsAttuned(m, a.id) and not GL.db.attuneDone[key] then
+            GL.db.attuneDone[key] = time()
+            if not quiet and not GL.db.noAttuneAnnounce then
+                local msg = ("%s has completed the %s attunement!"):format(GL.Short(GL.me), a.label)
+                GL.Print(msg)
+                if IsInGuild() then pcall(SendChatMessage, "[Guild Lockouts] " .. msg, "GUILD") end
+            end
+        end
+    end
+end
+
+function GL.ToggleAttuneAnnounce()
+    GL.db.noAttuneAnnounce = not GL.db.noAttuneAnnounce
+    GL.Print("Attunement announcements to guild chat: "
+        .. (GL.db.noAttuneAnnounce and "|cffff6060off|r" or "|cff40ff40on|r") .. ".")
+end
+
 -- Smallest first: if we log in 3 minutes before the start, only the "5 minutes" one counts.
 local THRESHOLDS = { 300, 1800 }
 

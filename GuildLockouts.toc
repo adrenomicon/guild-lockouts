@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: Guild Lockouts
 ## Notes: See raid/dungeon lockouts of guild members, and organize events when lockouts align.
-## Version: 0.4.4
+## Version: 0.4.5
 ## IconTexture: Interface/Icons/INV_Scroll_11
 ## SavedVariables: GuildLockoutsDB
 
