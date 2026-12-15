@@ -192,7 +192,7 @@ end
 
 local alert, alertToken = nil, 0
 
-local function showAlert(text)
+local function showAlert(text, title)
     if not alert then
         alert = CreateFrame("Frame", "GuildLockoutsAlert", UIParent, "BackdropTemplate")
         alert:SetSize(380, 64)
@@ -213,6 +213,7 @@ local function showAlert(text)
             GL.OpenEvents()
         end)
     end
+    alert.title:SetText(title or "Guild Lockouts: event reminder")
     alert.text:SetText(text)
     alert:Show()
     alertToken = alertToken + 1
@@ -220,6 +221,21 @@ local function showAlert(text)
     C_Timer.After(15, function()
         if token == alertToken then alert:Hide() end
     end)
+end
+
+-- A guildmate created an event we haven't seen before.
+function GL.OnNewEvent(ev)
+    if not GL.db then return end
+    GL.db.unseen = GL.db.unseen or {}
+    GL.db.unseen[ev.id] = true
+    local msg = ("%s: %s, organized by %s. Click to open the Events tab."):format(
+        ev.instance, ev.when ~= "" and ev.when or "time TBD", GL.Short(ev.owner))
+    GL.Print("New event: " .. msg)
+    if not GL.db.noRemind then
+        showAlert(msg, "Guild Lockouts: new event available")
+        pcall(PlaySound, SOUNDKIT and SOUNDKIT.READY_CHECK or 8960)
+    end
+    GL.UpdateBadges()
 end
 
 -- Smallest first: if we log in 3 minutes before the start, only the "5 minutes" one counts.
@@ -360,14 +376,8 @@ end
 -- Sharing the add-on, version check
 ---------------------------------------------------------------------------
 
-function GL.SetShareUrl(url)
-    if not url or url == "" then
-        GL.Print("Usage: /glk shareurl <download link>")
-        return
-    end
-    GL.db.shareUrl = url
-    GL.Print("Share link saved. Guildmates can now get it from the Share button.")
-end
+-- Fixed download link; change it here, not in game.
+GL.SHARE_URL = "https://github.com/adrenomicon/guild-lockouts/releases"
 
 local shareFrame
 
@@ -426,18 +436,11 @@ function GL.ShowShare()
         shareFrame = f
     end
 
-    local url = GL.db.shareUrl
+    local url = GL.SHARE_URL
     shareFrame.url = url
-    if url and url ~= "" then
-        shareFrame.info:SetText("Copy this link (Ctrl+C) and send it to guildmates, or post it in guild chat. Everyone needs the same version for all data to show.")
-        shareFrame.box:SetText(url)
-        shareFrame.post:Show()
-    else
-        shareFrame.info:SetText("No download link is set yet. Upload the add-on zip somewhere your guild can reach "
-            .. "(Discord, GitHub, Google Drive), then type:\n\n/glk shareurl <the link>\n\nAfter that, this window shows the link to copy.")
-        shareFrame.box:SetText("")
-        shareFrame.post:Hide()
-    end
+    shareFrame.info:SetText("Copy this link (Ctrl+C) and send it to guildmates, or post it in guild chat. Everyone needs the same version for all data to show.")
+    shareFrame.box:SetText(url)
+    shareFrame.post:Show()
     shareFrame:Show()
 end
 
@@ -452,6 +455,7 @@ GL.handlers.S = function(sender, t, ch)
     baseS(sender, t, ch)
     if not GL.newerNotified and vnum(t[2]) > vnum(GL.VERSION) then
         GL.newerNotified = true
+        GL.newerVersion = t[2]
         GL.Print(("A guildmate runs a newer version (%s, you have %s). Press Share in the add-on window or ask for the download link."):format(t[2], GL.VERSION))
     end
 end

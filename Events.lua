@@ -118,6 +118,7 @@ GL.handlers.E = function(sender, t)
     if not id or not resetAt then return end
     local ev = GL.events[id]
     if ev and ev.owner ~= sender then return end -- only the organizer may edit
+    local isNew = not ev
     if not ev then
         ev = { id = id, owner = sender, roster = {} }
         GL.events[id] = ev
@@ -127,6 +128,7 @@ GL.handlers.E = function(sender, t)
     ev.when = t[5] or ""
     ev.manual = (t[6] == "M")
     ev.startAt = tonumber(t[7])
+    if isNew and sender ~= GL.me and GL.OnNewEvent then GL.OnNewEvent(ev) end
 end
 
 -- R|id|player|role|status

@@ -4,7 +4,7 @@ local ROW_H, ROW_W = 20, 640
 local mode = "lockouts"
 local frame, content, scroll, guildBar, classBtn, classMenu, levelCheck, levelLabel
 local savedBtn, groupSavedBtn, savedMenu
-local pageTitle, pageDesc, newEventBtn, searchBox
+local pageTitle, pageDesc, newEventBtn, searchBox, infoPanel, raidPanel
 local guildHeaderBtns = {}
 local rows = {}
 
@@ -742,16 +742,86 @@ local function applySearch(list)
     return out
 end
 
+-- "Events (2)" in green on the tab while there are events you haven't looked at yet.
+function GL.UpdateBadges()
+    local t = tabs.events
+    if not t then return end
+    local n = 0
+    for id in pairs(GL.db and GL.db.unseen or {}) do
+        if GL.events[id] then n = n + 1 end
+    end
+    if n > 0 then
+        t.fs:SetText(("Events |cff40ff40(%d new)|r"):format(n))
+    else
+        t.fs:SetText("Events")
+    end
+    t:SetWidth(t.fs:GetStringWidth() + 40)
+end
+
+local function ago(t)
+    local d = time() - (t or 0)
+    if d < 90 then return "just now" end
+    if d < 5400 then return ("%d min ago"):format(d / 60) end
+    if d < 2 * 86400 then return ("%d h ago"):format(d / 3600) end
+    return ("%d days ago"):format(d / 86400)
+end
+
+function GL.RefreshInfo()
+    if not infoPanel then return end
+    local G, R = "|cff40ff40", "|r"
+    local me = GL.members[GL.me]
+    local className = UnitClass and (UnitClass("player")) or "?"
+    local guildName = IsInGuild() and GetGuildInfo and GetGuildInfo("player") or nil
+    local others, newest = 0, 0
+    for k, m in pairs(GL.members) do
+        if k ~= GL.me then
+            others = others + 1
+            if (m.seen or 0) > newest then newest = m.seen end
+        end
+    end
+    local evs, mineEv = 0, 0
+    for _, ev in pairs(GL.events) do
+        evs = evs + 1
+        if ev.owner == GL.me then mineEv = mineEv + 1 end
+    end
+    local version, build = "?", "?"
+    if GetBuildInfo then version, build = GetBuildInfo() end
+    local lines = {
+        ("|cffffd21aGuild Lockouts %s|r"):format(GL.VERSION),
+        ("Character: %s, %s, level %s%s"):format(GL.Short(GL.me), className, tostring(UnitLevel("player")),
+            me and me.role and (", " .. (ROLE_LABEL[me.role] or me.role)) or ""),
+        "Guild: " .. (guildName and ("<" .. guildName .. ">") or "not in a guild"),
+        ("Client: WoW Forever (%s, build %s)"):format(tostring(version), tostring(build)),
+        "",
+        ("Guildmates known: %s%d%s"):format(G, others, R),
+        "Last data received: " .. (newest > 0 and ago(newest) or "|cff808080nothing yet|r"),
+        ("Events: %d known, %d organized by you"):format(evs, mineEv),
+        ("Reminders: %s   Minimap button: %s"):format(
+            GL.db.noRemind and "|cffff6060off|r" or (G .. "on" .. R),
+            (GL.db.minimap and GL.db.minimap.hide) and "|cffff6060hidden|r" or (G .. "shown" .. R)),
+        "",
+        GL.newerVersion and ("|cffff9020Newer version available: " .. GL.newerVersion .. "|r")
+            or (G .. "You have the newest version seen so far" .. R),
+    }
+    infoPanel.status:SetText(table.concat(lines, "\n"))
+    infoPanel.urlBox:SetText(GL.SHARE_URL or "")
+end
+
 local function render()
     if not frame or not frame:IsShown() then return end
     GL.PurgeExpired()
+    if mode == "events" and GL.db and GL.db.unseen then wipe(GL.db.unseen) end
+    GL.UpdateBadges()
     local list
     if mode == "lockouts" then list = buildLockoutRows()
     elseif mode == "events" then list = buildEventRows()
     elseif mode == "group" then list = buildGroupRows()
     elseif mode == "professions" then list = buildProfRows()
+    elseif mode == "info" or mode == "raid" then list = {}
     else list = buildGuildRows() end
-    list = applySearch(list)
+    if mode ~= "info" and mode ~= "raid" then list = applySearch(list) end
+    if mode == "info" and GL.RefreshInfo then GL.RefreshInfo() end
+    if mode == "raid" and GL.RefreshRaid then GL.RefreshRaid() end
 
     for _, it in ipairs(navItems) do
         local c = sideCounts[it.group]
@@ -965,10 +1035,12 @@ local PAGES = {
     guild = { "Guild roster", "Who has the add-on, their level and attunement. Click a column to sort." },
     group = { "Group", "Your party or raid, with add-on data and inspected item level." },
     professions = { "Professions", "Professions and skill levels of everyone running the add-on. Green = maxed." },
+    raid = { "Raid manager", "Plan raid groups, loot rules and the auto-reply. Click a player, then another slot, to swap." },
+    info = { "Info", "Add-on status, commands and where to get updates." },
 }
 local TAB_ORDER = {
     { "lockouts", "Lockouts" }, { "events", "Events" }, { "guild", "Guild" }, { "group", "Group" },
-    { "professions", "Professions" },
+    { "raid", "Raid" }, { "professions", "Professions" }, { "info", "Info" },
 }
 
 local function updateNav()
@@ -985,6 +1057,12 @@ local function layoutForMode()
     for m, p in pairs(sidePanels) do p:SetShown(m == mode) end
     for m, t in pairs(tabs) do t:SetActive(m == mode) end
     newEventBtn:SetShown(mode == "events")
+    if infoPanel then infoPanel:SetShown(mode == "info") end
+    scroll:SetShown(mode ~= "info" and mode ~= "raid")
+    if raidPanel then
+        raidPanel:SetShown(mode == "raid")
+        if raidPanel.tmenu then raidPanel.tmenu:Hide() end
+    end
     savedMenu:Hide()
     if not g then classMenu:Hide() end
     pageTitle:SetText(PAGES[mode][1])
@@ -1172,6 +1250,25 @@ local function build()
         { { "all", "All events" }, { "mine", "Organizing" }, { "signed", "Signed up" } },
         function(k) eventView = k end)
 
+    local raidSideText
+    do
+        local rp = panel("raid")
+        caption(rp, "RAID", -14)
+        raidSideText = rp:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        raidSideText:SetPoint("TOPLEFT", 12, -36)
+        raidSideText:SetWidth(SIDE_W - 20)
+        raidSideText:SetJustifyH("LEFT")
+        raidSideText:SetJustifyV("TOP")
+        raidSideText:SetSpacing(4)
+    end
+    do
+        local ip = panel("info")
+        caption(ip, "ABOUT", -14)
+        local v = ip:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        v:SetPoint("TOPLEFT", 12, -34)
+        v:SetText("Guild Lockouts v" .. GL.VERSION)
+    end
+
     -- Guild filters
     local gp = panel("guild")
     caption(gp, "FILTERS", -14)
@@ -1279,6 +1376,401 @@ local function build()
     scroll:SetScript("OnSizeChanged", function(self, w)
         if w and w > 0 then content:SetWidth(w) end
     end)
+
+    ---------------------------------------------------------------- info tab
+    infoPanel = CreateFrame("Frame", nil, frame)
+    infoPanel:SetPoint("TOPLEFT", frame, "TOPLEFT", SIDE_W + 14, -(HEADER_H + TAB_H + 54))
+    infoPanel:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -20, BOTTOM_H + 6)
+    infoPanel:Hide()
+
+    local function infoHeading(text, x, y, w)
+        local fs = infoPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+        fs:SetPoint("TOPLEFT", x, y)
+        fs:SetText(text)
+        local ln = infoPanel:CreateTexture(nil, "ARTWORK")
+        ln:SetPoint("TOPLEFT", x, y - 22)
+        ln:SetSize(w, 1)
+        ln:SetColorTexture(unpack(T.line))
+    end
+    local function infoText(x, y, w, font)
+        local fs = infoPanel:CreateFontString(nil, "OVERLAY", font or "GameFontHighlight")
+        fs:SetPoint("TOPLEFT", x, y)
+        fs:SetWidth(w)
+        fs:SetJustifyH("LEFT")
+        fs:SetJustifyV("TOP")
+        fs:SetSpacing(4)
+        return fs
+    end
+
+    infoHeading("Add-on status", 0, 0, 320)
+    infoPanel.status = infoText(0, -32, 320)
+
+    infoHeading("Useful commands", 350, 0, 320)
+    local cmds = infoText(350, -32, 320, "GameFontHighlightSmall")
+    cmds:SetText(table.concat({
+        "/glk  Open or close the window",
+        "/glk role tank|healer|dps  Set your role",
+        "/glk minimap  Show or hide the minimap button",
+        "/glk remind  Event reminders and popups on/off",
+        "/glk attendance  Attendance of your events",
+        "/glk share  Download link for guildmates",
+        "/glk reset  Clear cached data and ask again",
+        "/glk debug  Diagnostics for bug reports",
+        "/glk skills  Profession diagnostics",
+    }, "\n"))
+
+    infoHeading("Updates and support", 0, -240, 670)
+    local urlLabel = infoText(0, -270, 670, "GameFontDisableSmall")
+    urlLabel:SetText("Download the latest version, read the release notes or report a bug here (Ctrl+C to copy):")
+    local urlBox = CreateFrame("EditBox", nil, infoPanel, "BackdropTemplate")
+    urlBox:SetSize(420, 24)
+    urlBox:SetPoint("TOPLEFT", 0, -290)
+    flatBackdrop(urlBox, { 0.04, 0.035, 0.03, 1 }, T.line)
+    urlBox:SetFontObject("GameFontHighlightSmall")
+    urlBox:SetTextInsets(8, 8, 0, 0)
+    urlBox:SetAutoFocus(false)
+    urlBox:SetScript("OnEscapePressed", urlBox.ClearFocus)
+    urlBox:SetScript("OnEditFocusGained", function(self) self:HighlightText() end)
+    urlBox:SetScript("OnTextChanged", function(self, user)
+        if user then self:SetText(GL.SHARE_URL or ""); self:HighlightText() end -- read only
+    end)
+    infoPanel.urlBox = urlBox
+
+    local function infoButton(label, x, w, fn)
+        local b = flatButton(infoPanel)
+        b:SetSize(w, 24)
+        b:SetPoint("TOPLEFT", x, -326)
+        b:SetText(label)
+        b:SetScript("OnClick", fn)
+        return b
+    end
+    infoButton("Share", 0, 90, function() GL.ShowShare() end)
+    infoButton("Run diagnostics", 100, 130, function() SlashCmdList.GUILDLOCKOUTS("debug") end)
+    infoButton("Reset cached data", 240, 150, function() GL.ResetData() end)
+
+
+    ---------------------------------------------------------------- raid tab
+    do
+    raidPanel = CreateFrame("ScrollFrame", "GuildLockoutsRaidScroll", frame, "UIPanelScrollFrameTemplate")
+    raidPanel:SetPoint("TOPLEFT", frame, "TOPLEFT", SIDE_W + 14, -(HEADER_H + TAB_H + 54))
+    raidPanel:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -28, BOTTOM_H + 6)
+    raidPanel:Hide()
+    local rc = CreateFrame("Frame", nil, raidPanel)
+    rc:SetSize(640, 392)
+    raidPanel:SetScrollChild(rc)
+
+    local function rHeading(text, y)
+        local fs = rc:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+        fs:SetPoint("TOPLEFT", 0, y)
+        fs:SetText(text)
+        local ln = rc:CreateTexture(nil, "ARTWORK")
+        ln:SetPoint("TOPLEFT", 0, y - 22)
+        ln:SetSize(640, 1)
+        ln:SetColorTexture(unpack(T.line))
+    end
+    local function rLabel(text, x, y, font)
+        local fs = rc:CreateFontString(nil, "OVERLAY", font or "GameFontHighlight")
+        fs:SetPoint("TOPLEFT", x, y)
+        fs:SetText(text)
+        return fs
+    end
+    local function rButton(label, x, y, w)
+        local b = flatButton(rc)
+        b:SetSize(w, 24)
+        b:SetPoint("TOPLEFT", x, y)
+        b:SetText(label)
+        return b
+    end
+    local function rEdit(x, y, w)
+        local e = CreateFrame("EditBox", nil, rc, "BackdropTemplate")
+        e:SetSize(w, 24)
+        e:SetPoint("TOPLEFT", x, y)
+        flatBackdrop(e, { 0.04, 0.035, 0.03, 1 }, T.line)
+        e:SetFontObject("GameFontHighlightSmall")
+        e:SetTextInsets(8, 8, 0, 0)
+        e:SetAutoFocus(false)
+        e:SetScript("OnEscapePressed", e.ClearFocus)
+        e:SetScript("OnEnterPressed", e.ClearFocus)
+        e:SetScript("OnEditFocusGained", function(self) self:SetBackdropBorderColor(unpack(T.gold)) end)
+        e:SetScript("OnEditFocusLost", function(self) self:SetBackdropBorderColor(unpack(T.line)) end)
+        return e
+    end
+
+    -- controls
+    rHeading("Raid controls", 0)
+    local managerBtn = rButton("Raid manager: OFF", 0, -28, 140)
+    local lootBtn = rButton("Send loot rules", 148, -28, 118)
+    local fillBtn = rButton("Auto-fill", 274, -28, 80)
+    local applyBtn = rButton("Apply groups", 362, -28, 120)
+    local resetBtn = rButton("Reset layout", 490, -28, 100)
+
+    -- templates
+    rLabel("Template", 0, -66)
+    local nameBox = rEdit(70, -62, 150)
+    nameBox:SetMaxLetters(30)
+    local saveBtn = rButton("Save", 228, -62, 60)
+    local loadBtn = rButton("Load...", 296, -62, 80)
+
+    -- settings
+    rHeading("Raid settings", -96)
+    local checks = {}
+    local function checkbox(x, label, key)
+        local cb = CreateFrame("CheckButton", nil, rc, "UICheckButtonTemplate")
+        cb:SetSize(24, 24)
+        cb:SetPoint("TOPLEFT", x, -124)
+        local fs = rc:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        fs:SetPoint("LEFT", cb, "RIGHT", 2, 0)
+        fs:SetText(label)
+        cb.key = key
+        cb:SetScript("OnClick", function(self)
+            GL.RaidDB()[key] = self:GetChecked() and true or false
+        end)
+        checks[#checks + 1] = cb
+    end
+    checkbox(0, "MS>OS", "msos")
+    checkbox(110, "Soft reserve", "sr")
+    checkbox(240, "Hard reserve", "hr")
+    checkbox(370, "Loot council", "lc")
+
+    rLabel("Raid size", 0, -159)
+    local sizeBtn = rButton("Auto", 100, -154, 80)
+    local function stepper(x, w, key, label, tip)
+        local b = rButton(label, x, -154, w)
+        b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        b:SetScript("OnClick", function(_, btn)
+            local r = GL.RaidDB()
+            local v = (r[key] or 0) + (btn == "RightButton" and -0.5 or 0.5)
+            r[key] = math.max(0, math.min(5, v))
+            GL.RefreshRaid()
+        end)
+        b:HookScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:AddLine(tip, 1, 0.82, 0.1)
+            GameTooltip:AddLine("Left click: +0.5   Right click: -0.5", 1, 1, 1)
+            GameTooltip:AddLine("Used for the sidebar counts, %wanted% and the auto-reply.", 0.7, 0.7, 0.7, true)
+            GameTooltip:Show()
+        end)
+        b:HookScript("OnLeave", function() GameTooltip:Hide() end)
+        return b
+    end
+    local tanksBtn = stepper(190, 150, "tanks5", "Tanks per 5: 0.5", "Tanks wanted per 5 players")
+    local healBtn = stepper(348, 160, "heal5", "Healers per 5: 1", "Healers wanted per 5 players")
+
+    rLabel("Auto-response", 0, -189)
+    local replyBox = rEdit(100, -184, 440)
+    replyBox:SetMaxLetters(200)
+    local hint = CreateFrame("Frame", nil, rc)
+    hint:SetSize(20, 20)
+    hint:SetPoint("TOPLEFT", 550, -186)
+    hint:EnableMouse(true)
+    local hintText = hint:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    hintText:SetAllPoints()
+    hintText:SetText("?")
+    hint:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine("Auto-response", 1, 0.82, 0.1)
+        GameTooltip:AddLine("Sent while Raid manager is ON and you are in a group, to whispers asking for a spot (inv, invite, raid, spot, slot, lfm, room, sr). Once per player every 15 minutes.", 1, 1, 1, true)
+        GameTooltip:AddLine("Placeholders: %wanted%  %loot_rules%  %size%  %current%", 0.7, 0.7, 0.7, true)
+        GameTooltip:Show()
+    end)
+    hint:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    -- groups
+    rHeading("Raid groups", -216)
+    local status = rLabel("", 0, -244, "GameFontDisableSmall")
+    local ROLE_TAG = { TANK = "|cff5aa0ffT|r", HEALER = "|cff40ff40H|r", DPS = "|cffff6060D|r" }
+    local cells, selSlot = {}, nil
+    for g = 1, 8 do
+        rLabel("Group " .. g, (g - 1) * 80, -260, "GameFontDisableSmall")
+        for i = 1, 5 do
+            local slot = (g - 1) * 5 + i
+            local c = CreateFrame("Button", nil, rc, "BackdropTemplate")
+            c:SetSize(77, 20)
+            c:SetPoint("TOPLEFT", (g - 1) * 80, -274 - (i - 1) * 22)
+            c:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
+            c.fs = c:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            c.fs:SetPoint("LEFT", 4, 0)
+            c.fs:SetWidth(70)
+            c.fs:SetJustifyH("LEFT")
+            c.fs:SetWordWrap(false)
+            c.slot = slot
+            c:SetScript("OnClick", function()
+                if not selSlot then
+                    if GL.RaidDB().plan[slot] then selSlot = slot end
+                elseif selSlot == slot then
+                    selSlot = nil
+                else
+                    GL.RaidSwap(selSlot, slot)
+                    selSlot = nil
+                end
+                GL.RefreshRaid()
+            end)
+            c:SetScript("OnEnter", function(self)
+                if not self.key then return end
+                GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                GameTooltip:AddLine(GL.Short(self.key), 1, 0.82, 0.1)
+                if self.info then
+                    GameTooltip:AddLine(("%s, %s%s"):format(className(self.info.class), ROLE_LABEL[self.info.role] or "DPS",
+                        self.info.ilvl and (", ilvl " .. self.info.ilvl) or ""), 1, 1, 1)
+                    GameTooltip:AddLine("Currently in group " .. self.info.subgroup, 0.7, 0.7, 0.7)
+                else
+                    GameTooltip:AddLine("Not in your group right now", 0.7, 0.7, 0.7)
+                end
+                GameTooltip:Show()
+            end)
+            c:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            cells[slot] = c
+        end
+    end
+
+    -- template menu
+    local tmenu = CreateFrame("Frame", nil, frame, "BackdropTemplate")
+    tmenu:SetFrameStrata("DIALOG")
+    flatBackdrop(tmenu, T.btn, T.gold)
+    tmenu:Hide()
+    tmenu.items = {}
+    raidPanel.tmenu = tmenu
+    local function showTemplates()
+        if tmenu:IsShown() then tmenu:Hide() return end
+        local names = GL.RaidTemplateNames()
+        if #names == 0 then
+            GL.Print("No templates saved yet. Type a name and press Save.")
+            return
+        end
+        tmenu:ClearAllPoints()
+        tmenu:SetPoint("TOPLEFT", loadBtn, "BOTTOMLEFT", 0, -2)
+        for i, name in ipairs(names) do
+            local it = tmenu.items[i]
+            if not it then
+                it = CreateFrame("Button", nil, tmenu)
+                it:SetSize(168, 18)
+                it:SetPoint("TOPLEFT", 2, -2 - (i - 1) * 18)
+                it.text = it:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                it.text:SetPoint("LEFT", 4, 0)
+                local hl = it:CreateTexture(nil, "HIGHLIGHT")
+                hl:SetAllPoints()
+                hl:SetColorTexture(1, 1, 1, 0.15)
+                it.del = CreateFrame("Button", nil, tmenu)
+                it.del:SetSize(18, 18)
+                it.del:SetPoint("LEFT", it, "RIGHT", 0, 0)
+                local x = it.del:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+                x:SetAllPoints()
+                x:SetText("|cffff6060x|r")
+                it.del:SetScript("OnEnter", function(self)
+                    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+                    GameTooltip:SetText("Delete template")
+                end)
+                it.del:SetScript("OnLeave", function() GameTooltip:Hide() end)
+                tmenu.items[i] = it
+            end
+            it.text:SetText(name)
+            it:SetScript("OnClick", function()
+                tmenu:Hide()
+                nameBox:SetText(name)
+                GL.RaidLoadTemplate(name)
+            end)
+            it.del:SetScript("OnClick", function()
+                tmenu:Hide()
+                GL.RaidDeleteTemplate(name)
+            end)
+            it:Show()
+            it.del:Show()
+        end
+        for i = #names + 1, #tmenu.items do
+            tmenu.items[i]:Hide()
+            tmenu.items[i].del:Hide()
+        end
+        tmenu:SetSize(192, #names * 18 + 4)
+        tmenu:Show()
+    end
+
+    -- actions
+    managerBtn:SetScript("OnClick", function()
+        local r = GL.RaidDB()
+        r.on = not r.on
+        GL.Print("Raid manager " .. (r.on and "|cff40ff40on|r (auto-response active)." or "|cffff6060off|r."))
+        GL.RefreshRaid()
+    end)
+    lootBtn:SetScript("OnClick", function() GL.RaidSendLoot() end)
+    fillBtn:SetScript("OnClick", function() selSlot = nil; GL.RaidAutoFill() end)
+    applyBtn:SetScript("OnClick", function() GL.RaidApply() end)
+    resetBtn:SetScript("OnClick", function() selSlot = nil; GL.RaidResetPlan() end)
+    saveBtn:SetScript("OnClick", function()
+        if GL.RaidSaveTemplate(nameBox:GetText()) then nameBox:ClearFocus() end
+    end)
+    loadBtn:SetScript("OnClick", showTemplates)
+    sizeBtn:SetScript("OnClick", function()
+        local r = GL.RaidDB()
+        local list = GL.RAID_SIZES
+        for i, v in ipairs(list) do
+            if v == r.size then r.size = list[i % #list + 1] break end
+        end
+        GL.RefreshRaid()
+    end)
+    replyBox:SetScript("OnTextChanged", function(self, user)
+        if user then GL.RaidDB().reply = self:GetText() end
+    end)
+
+    function GL.RefreshRaid()
+        local r = GL.RaidDB()
+        local ms, by = GL.RaidSyncPlan()
+        managerBtn:SetText("Raid manager: " .. (r.on and "ON" or "OFF"))
+        managerBtn:SetActive(r.on)
+        for _, cb in ipairs(checks) do cb:SetChecked(r[cb.key]) end
+        sizeBtn:SetText(tostring(r.size))
+        tanksBtn:SetText("Tanks per 5: " .. r.tanks5)
+        healBtn:SetText("Healers per 5: " .. r.heal5)
+        if not replyBox:HasFocus() then replyBox:SetText(r.reply or "") end
+
+        local inRaid = IsInRaid()
+        local mism = GL.RaidMismatches()
+        applyBtn:SetText(mism > 0 and ("Apply groups (" .. mism .. ")") or "Apply groups")
+        if inRaid and GL.RaidCanManage() and mism > 0 then applyBtn:Enable() else applyBtn:Disable() end
+        if #ms > 0 then fillBtn:Enable() else fillBtn:Disable() end
+
+        local tanks, healers, dps = 0, 0, 0
+        for _, m in ipairs(ms) do
+            if m.role == "TANK" then tanks = tanks + 1 elseif m.role == "HEALER" then healers = healers + 1 else dps = dps + 1 end
+        end
+        local note
+        if not IsInGroup() then note = "You are not in a group. Load a template to plan ahead."
+        elseif not inRaid then note = "You are in a party. Convert to a raid to use groups 2-8."
+        elseif not GL.RaidCanManage() then note = "You need raid leader or assist to apply groups."
+        else note = mism > 0 and (mism .. " player(s) are not in their planned group yet.") or "Groups match the plan." end
+        status:SetText(note)
+
+        for slot, c in pairs(cells) do
+            local key = r.plan[slot]
+            local m = key and by[key]
+            c.key, c.info = key, m
+            local g = math.ceil(slot / 5)
+            if not key then
+                c.fs:SetText("")
+                c:SetBackdropColor(0, 0, 0, 0.30)
+            elseif m then
+                c.fs:SetText((ROLE_TAG[m.role] or ROLE_TAG.DPS) .. " " .. colorClass(m.class, GL.Short(key)))
+                if inRaid and m.subgroup ~= g then c:SetBackdropColor(0.45, 0.27, 0.05, 0.9) else c:SetBackdropColor(1, 1, 1, 0.08) end
+            else
+                c.fs:SetText("|cff808080" .. GL.Short(key) .. "|r")
+                c:SetBackdropColor(0, 0, 0, 0.30)
+            end
+            if selSlot == slot then c:SetBackdropBorderColor(unpack(T.gold)) else c:SetBackdropBorderColor(unpack(T.line)) end
+        end
+
+        local size = GL.RaidTargetSize(#ms)
+        local wantT, wantH = GL.RaidTargets(size)
+        raidSideText:SetText(table.concat({
+            ("Players: %d / %d"):format(#ms, size),
+            ("Tanks: %d / %d"):format(tanks, wantT),
+            ("Healers: %d / %d"):format(healers, wantH),
+            ("Damage: %d"):format(dps),
+            "",
+            "Loot: " .. GL.RaidLootText(),
+            "",
+            "Need: " .. GL.RaidWanted(),
+        }, "\n"))
+    end
+    end
 
     -- Guild column headers: click to sort.
     guildBar = CreateFrame("Frame", nil, frame)
@@ -1694,9 +2186,7 @@ SlashCmdList.GUILDLOCKOUTS = function(msg)
     local rawArg = (msg or ""):match("^%S+%s+(%S+)") -- keeps the original case (links)
     msg = strlower(strtrim(msg or ""))
     local cmd, arg = msg:match("^(%S*)%s*(%S*)")
-    if cmd == "shareurl" then
-        GL.SetShareUrl(rawArg)
-    elseif cmd == "share" then
+    if cmd == "share" then
         GL.ShowShare()
     elseif cmd == "minimap" then
         GL.ToggleMinimap()

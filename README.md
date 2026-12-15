@@ -29,7 +29,9 @@ The add-on prints a chat message when a guildmate runs a newer version.
 | Events | Create events, sign up as Tank/Healer/DPS, organizer accepts, declines or sets standby |
 | Guild | Roster with add-on status, level, role, attunement, zone, saves; sort, filter, invite |
 | Group | Your party or raid with the same details, so nobody has to be asked one by one |
+| Raid | Raid manager: plan the 8 raid groups (auto-fill by role, apply to the game), loot rules, auto-reply to whispers, templates |
 | Professions | Professions and skill levels of everyone running the add-on |
+| Info | Add-on status, commands and the download link |
 
 Event extras: roster warnings (missing tank/healer, not attuned, below level 60),
 post the roster to guild or group chat, reminders 30 and 5 minutes before the start,
@@ -45,7 +47,6 @@ attendance tracking for organizers.
 | `/glk remind` | Turn event reminders on or off |
 | `/glk attendance` | Print attendance of players on your events |
 | `/glk share` | Show the download link to give to guildmates |
-| `/glk shareurl <link>` | Set that link (once, by whoever manages the add-on) |
 | `/glk reset` | Clear cached data of other players and ask for it again |
 | `/glk debug`, `/glk skills` | Diagnostics for bug reports |
 
