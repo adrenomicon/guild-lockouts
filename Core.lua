@@ -2,7 +2,7 @@ local ADDON, GL = ...
 _G.GuildLockouts = GL
 
 GL.PREFIX = "GLKS"
-GL.VERSION = "0.4.0"
+GL.VERSION = "0.4.1"
 GL.handlers = {}
 GL.members = {}
 GL.events = {}
@@ -144,6 +144,7 @@ function onEvent.GROUP_ROSTER_UPDATE()
     GL.Debounce("selfgroup", 5, function()
         GL.RefreshSelf()
     end)
+    if GL.CheckMinGS then GL.Debounce("mings", 4, GL.CheckMinGS) end
 
     -- Just joined (or formed) a group: introduce ourselves and ask for everyone's data.
     -- Existing members don't re-send on every roster change; that would flood a raid.

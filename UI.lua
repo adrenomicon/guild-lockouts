@@ -6,6 +6,7 @@ local frame, content, scroll, guildBar, classBtn, classMenu, levelCheck, levelLa
 local savedBtn, groupSavedBtn, savedMenu
 local pageTitle, pageDesc, newEventBtn, searchBox, infoPanel, raidPanel, whisperBar, playerBar
 local guildHeaderBtns = {}
+local layoutGuildBar -- defined with the Guild columns further down
 local rows = {}
 
 -- Shell layout (pixels)
@@ -18,6 +19,7 @@ local lockoutKind = "all"      -- all | raid | dungeon
 local eventView = "all"        -- all | mine | signed
 local whisperView = "requests" -- requests | all | pending
 local playerView = "all"       -- all | rated | invite | decline | recent
+local whisperOpen = {}         -- [player key] = true: conversation unfolded
 local searchText = ""          -- lower-case; matches any visible text on every tab
 
 ---------------------------------------------------------------------------
@@ -426,7 +428,8 @@ local function buildGuildRows()
                     zone = zone or "", online = isOnline and true or false,
                 }
                 if m and (m.ilvl or 0) > 0 then e.ilvl = m.ilvl end
-                if m and (m.gs or 0) > 0 then e.gs = m.gs end
+                if m and (m.gs or 0) > 0 then e.gs = m.gs
+                elseif GL.SeenGS(key) then e.gs = GL.SeenGS(key) end
                 e.roleText, e.roleN = roleText(m)
                 e.attuneText, e.attuneN = attuneText(m)
                 e.savedText, e.savedN = savedText(m)
@@ -466,7 +469,7 @@ local function buildGuildRows()
                     "    " .. colorClass(e.class, GL.Short(e.key)),
                     colorClass(e.class, e.classLoc or className(e.class)),
                     e.roleText,
-                    "Lv " .. tostring(e.level or "?"),
+                    tostring(e.level or "?"),
                     e.online and "|cff40ff40online|r" or "|cff808080offline|r",
                     e.ilvl and tostring(e.ilvl) or "|cff808080?|r",
                     e.gs and tostring(e.gs) or "|cff808080?|r",
@@ -474,7 +477,7 @@ local function buildGuildRows()
                     e.zone,
                     e.savedText,
                 },
-                w = { 105, 60, 46, 30, 44, 34, 40, 48, 62, 120 },
+                w = GL.GuildWidths(),
                 -- Offline players can't be invited, and neither can you.
                 buttons = (e.online and not GL.IsMe(e.key))
                     and { { "Invite", function() GL.InvitePlayer(e.key) end, 54 } } or nil,
@@ -497,7 +500,7 @@ local function buildGroupRows()
     local out = {}
     local list = GL.GetGroupInfo()
 
-    local raidable, withAddon, ilvlSum, ilvlN, gsSum, gsN = 0, 0, 0, 0, 0, 0
+    local raidable, withAddon, ilvlSum, ilvlN, gsSum, gsN, underMin = 0, 0, 0, 0, 0, 0, 0
     local att = {}
     for _, a in ipairs(GL.ACTIVE_ATTUNEMENTS) do att[a.id] = { 0, 0, 0 } end -- attuned, not, unknown
     for _, e in ipairs(list) do
@@ -505,6 +508,7 @@ local function buildGroupRows()
         if e.m then withAddon = withAddon + 1 end
         if e.ilvl then ilvlSum, ilvlN = ilvlSum + e.ilvl, ilvlN + 1 end
         if e.gs then gsSum, gsN = gsSum + e.gs, gsN + 1 end
+        if GL.GSBelowMin(e.gs) then underMin = underMin + 1 end
         for _, a in ipairs(GL.ACTIVE_ATTUNEMENTS) do
             local c = att[a.id]
             if not e.m or e.m.attune == nil then c[3] = c[3] + 1
@@ -521,8 +525,9 @@ local function buildGroupRows()
             ("Add-on: %d/%d"):format(withAddon, n),
             ("Avg ilvl: %d"):format(ilvlN > 0 and math.floor(ilvlSum / ilvlN + 0.5) or 0),
             ("Avg GS: %d"):format(gsN > 0 and math.floor(gsSum / gsN + 0.5) or 0),
+            (GL.RaidDB().minGS or 0) > 0 and ("Under min GS: |cffff6060%d|r"):format(underMin) or nil,
         },
-        w = { 130, 120, 100, 100, 100 },
+        w = { 130, 110, 90, 90, 90, 120 },
         header = true,
     }
     for _, a in ipairs(GL.ACTIVE_ATTUNEMENTS) do
@@ -554,7 +559,7 @@ local function buildGroupRows()
     for i, h in ipairs({ "Name", "Class", "Lv", "Role", "iLvl", "GS", "Attuned", "Saved to" }) do
         hdr[i] = "|cffffd100" .. h .. "|r"
     end
-    out[#out + 1] = { cols = hdr, w = { 112, 66, 36, 52, 44, 44, 70, 176 }, header = true }
+    out[#out + 1] = { cols = hdr, w = { 112, 66, 36, 52, 44, 44, 70, 150 }, header = true }
 
     table.sort(list, function(a, b)
         local ra, rb = ROLE_ORDER[a.role] or 9, ROLE_ORDER[b.role] or 9
@@ -593,11 +598,15 @@ local function buildGroupRows()
                 e.level >= GL.RAID_LEVEL and tostring(e.level) or ("|cffff6060" .. e.level .. "|r"),
                 ROLE_LABEL[e.role] or unknown,
                 e.ilvl and ((e.approx and "~" or "") .. e.ilvl) or unknown,
-                e.gs and ((e.gsApprox and "~" or "") .. e.gs) or unknown,
+                e.gs and (GL.GSBelowMin(e.gs) and ("|cffff4040" .. (e.gsApprox and "~" or "") .. e.gs .. " !|r")
+                    or ((e.gsApprox and "~" or "") .. e.gs)) or unknown,
                 (attuneText(e.m)),
                 saved,
             },
-            w = { 112, 66, 36, 52, 44, 44, 70, 176 },
+            w = { 112, 66, 36, 52, 44, 44, 70, 150 },
+            -- Under the minimum gear score: offer to remove them (asks first).
+            buttons = (e.gs and GL.GSBelowMin(e.gs) and not GL.IsMe(e.key))
+                and { { "Remove", function() GL.RemoveFromGroup(e) end, 56 } } or nil,
         }
     end
 
@@ -703,10 +712,10 @@ local function getRow(i)
         row.cols[c] = fs
     end
     row.btns = {}
-    for b = 1, 4 do
+    for b = 1, 5 do
         local btn = flatButton(row)
         btn:SetSize(66, 18)
-        btn:SetPoint("RIGHT", row, "RIGHT", -2 - (4 - b) * 68, 0)
+        btn:SetPoint("RIGHT", row, "RIGHT", -2, 0)
         row.btns[b] = btn
     end
     rows[i] = row
@@ -804,22 +813,32 @@ function GL.RefreshInfo()
     end
     local version, build = "?", "?"
     if GetBuildInfo then version, build = GetBuildInfo() end
+    local nInv, nDec, nRated = 0, 0, 0
+    for _, p in pairs(GL.db.players or {}) do
+        if p.list == "invite" then nInv = nInv + 1 elseif p.list == "decline" then nDec = nDec + 1 end
+        if (p.rating or 0) > 0 then nRated = nRated + 1 end
+    end
+    local raidOn = GL.RaidDB().on
     local lines = {
-        ("|cffffd21aGuild Lockouts %s|r"):format(GL.VERSION),
+        ("|cffffd21aGuild Lockouts %s|r  by adrenomicon"):format(GL.VERSION),
+        GL.newerVersion and ("|cffff9020Newer version available: " .. GL.newerVersion .. "|r")
+            or (G .. "You have the newest version seen so far" .. R),
+        "",
         ("Character: %s, %s, level %s%s"):format(GL.Short(GL.me), className, tostring(UnitLevel("player")),
             me and me.role and (", " .. (ROLE_LABEL[me.role] or me.role)) or ""),
+        ("Gear: ilvl %s, GS %s"):format(me and (me.ilvl or 0) > 0 and me.ilvl or "?", me and (me.gs or 0) > 0 and me.gs or "?"),
         "Guild: " .. (guildName and ("<" .. guildName .. ">") or "not in a guild"),
         ("Client: WoW Forever (%s, build %s)"):format(tostring(version), tostring(build)),
         "",
-        ("Guildmates known: %s%d%s"):format(G, others, R),
-        "Last data received: " .. (newest > 0 and ago(newest) or "|cff808080nothing yet|r"),
+        ("Guildmates known: %s%d%s, last data %s"):format(G, others, R,
+            newest > 0 and ago(newest) or "|cff808080never|r"),
         ("Events: %d known, %d organized by you"):format(evs, mineEv),
+        ("Raid manager: %s   Pending whispers: %d"):format(
+            raidOn and (G .. "ON" .. R) or "|cffff6060OFF|r", GL.PendingWhispers and GL.PendingWhispers() or 0),
+        ("Player book: %d auto-invite, %d auto-decline, %d rated"):format(nInv, nDec, nRated),
         ("Reminders: %s   Minimap button: %s"):format(
             GL.db.noRemind and "|cffff6060off|r" or (G .. "on" .. R),
             (GL.db.minimap and GL.db.minimap.hide) and "|cffff6060hidden|r" or (G .. "shown" .. R)),
-        "",
-        GL.newerVersion and ("|cffff9020Newer version available: " .. GL.newerVersion .. "|r")
-            or (G .. "You have the newest version seen so far" .. R),
     }
     infoPanel.status:SetText(table.concat(lines, "\n"))
     infoPanel.urlBox:SetText(GL.SHARE_URL or "")
@@ -852,31 +871,62 @@ local function buildWhisperRows()
         return ("%dh"):format(d / 3600)
     end
 
+    -- Widths: the message column takes whatever the window has left.
+    local avail = ((scroll and scroll:GetWidth()) or 640) - 8 - 250
+    local widths = { 36, 100, 130, math.max(150, avail - 36 - 100 - 130) }
+
     for _, w in ipairs(list) do
         local m = GL.members[w.key]
+        local msgs = w.msgs
+        if not msgs or #msgs == 0 then msgs = { { at = w.at, text = w.text } } end
+        local open = whisperOpen[w.key]
+
+        -- Third column: where they are (after Locate), else their gear.
         local info = "|cff808080-|r"
-        if m and (m.gs or 0) > 0 then info = "GS " .. m.gs
+        if w.locating then info = "|cff808080looking up...|r"
+        elseif w.zone then info = ("|cff80c0ffLv%s %s|r"):format(tostring(w.level or "?"), w.zone)
+        elseif w.locFail then info = "|cff808080not found|r"
+        elseif m and (m.gs or 0) > 0 then info = "GS " .. m.gs
+        elseif GL.SeenGS(w.key) then info = "GS " .. GL.SeenGS(w.key)
         elseif m and (m.ilvl or 0) > 0 then info = "iLvl " .. m.ilvl end
+
         local prefix = w.status == "invited" and ("|cff40ff40[" .. (w.auto and "auto-" or "") .. "invited]|r ")
             or w.status == "declined" and ("|cffff6060[" .. (w.auto and "auto-" or "") .. "declined]|r ") or ""
         local who = GL.Short(w.sender)
         local buttons = {
-            { w.status == "invited" and "Re-invite" or "Invite", function() GL.WhisperInvite(w) end, 62 },
+            { "Locate", function() GL.WhisperLocate(w) end, 52 },
+            { w.status == "invited" and "Re-invite" or "Invite", function() GL.WhisperInvite(w) end, 58 },
         }
         if w.status ~= "declined" then
-            buttons[#buttons + 1] = { "Decline", function() GL.WhisperDecline(w) end, 56 }
+            buttons[#buttons + 1] = { "Decline", function() GL.WhisperDecline(w) end, 54 }
+        end
+        if #msgs > 1 then
+            buttons[#buttons + 1] = { (open and "- " or "+ ") .. #msgs, function()
+                whisperOpen[w.key] = not whisperOpen[w.key] or nil
+                GL.RequestRefresh()
+            end, 38 }
         end
         buttons[#buttons + 1] = { "x", function() GL.WhisperRemove(w) end, 22 }
+
         out[#out + 1] = {
             cols = {
                 "|cff808080" .. minutes(w.at) .. "|r",
                 w.class and colorClass(w.class, who) or who,
                 info,
-                prefix .. w.text,
+                prefix .. msgs[#msgs].text,
             },
-            w = { 40, 100, 66, 290 },
+            w = widths,
             buttons = buttons,
         }
+        -- Older messages of the same player, nested below.
+        if open then
+            for i = #msgs - 1, 1, -1 do
+                out[#out + 1] = {
+                    cols = { "", "|cff808080    " .. date("%H:%M", msgs[i].at) .. "|r", "", "|cffb0b0b0" .. msgs[i].text .. "|r" },
+                    w = widths,
+                }
+            end
+        end
     end
     return out
 end
@@ -911,10 +961,16 @@ local function buildPlayerRows()
 
     local function since(t)
         local d = time() - t
-        if d < 3600 then return "< 1 hour ago" end
-        if d < 86400 then return ("%d hours ago"):format(d / 3600) end
-        return ("%d days ago"):format(d / 86400)
+        if d < 3600 then return "< 1h ago" end
+        if d < 86400 then return ("%dh ago"):format(d / 3600) end
+        return ("%dd ago"):format(d / 86400)
     end
+
+    local hdr = {}
+    for i, h in ipairs({ "    Character", "Class", "Role", "Lv", "Rating", "List", "Last seen" }) do
+        hdr[i] = "|cffffd100" .. h .. "|r"
+    end
+    out[#out + 1] = { cols = hdr, w = { 130, 64, 48, 28, 40, 84, 130 }, header = true }
 
     for _, p in ipairs(list) do
         local r = p.rating or 0
@@ -923,15 +979,18 @@ local function buildPlayerRows()
         local listBtn = p.list == "invite" and "|cff40ff40Invite|r"
             or p.list == "decline" and "|cffff6060Decline|r" or "No list"
         local name = GL.Short(p.key)
+        local class, role = GL.PlayerInfo(p)
         out[#out + 1] = {
             cols = {
-                "    " .. (p.class and colorClass(p.class, name) or name),
+                "    " .. (class and colorClass(class, name) or name),
+                class and colorClass(class, className(class)) or "|cff808080?|r",
+                (roleText({ role = role })),
                 p.level and tostring(p.level) or "",
                 "|cffffd21a" .. ("*"):rep(r) .. "|r|cff555555" .. ("*"):rep(3 - r) .. "|r",
                 listText,
                 p.at and ((p.where or "?") .. ", " .. since(p.at)) or "|cff808080added by hand|r",
             },
-            w = { 130, 30, 50, 90, 200 },
+            w = { 130, 64, 48, 28, 40, 84, 130 },
             buttons = {
                 { "Rate", function() GL.PlayerCycleRating(p.key) end, 40 },
                 { listBtn, function() GL.PlayerCycleList(p.key) end, 64 },
@@ -948,6 +1007,7 @@ local function render()
     if mode == "events" and GL.db and GL.db.unseen then wipe(GL.db.unseen) end
     GL.UpdateBadges()
     local list
+    if mode == "guild" then layoutGuildBar() end
     if mode == "lockouts" then list = buildLockoutRows()
     elseif mode == "events" then list = buildEventRows()
     elseif mode == "group" then list = buildGroupRows()
@@ -989,15 +1049,20 @@ local function render()
             end
         end
 
-        for b = 1, 4 do row.btns[b]:Hide() end
+        for b = 1, 5 do row.btns[b]:Hide() end
         local bl = d.buttons or {}
-        local n = #bl
-        for k, def in ipairs(bl) do
-            local btn = row.btns[4 - n + k]
-            btn:SetWidth(def[3] or 66)
+        local x = -2 -- buttons are packed against the right edge
+        for k = #bl, 1, -1 do
+            local def = bl[k]
+            local btn = row.btns[k]
+            local bw = def[3] or 66
+            btn:SetWidth(bw)
             btn:SetText(def[1])
             btn:SetScript("OnClick", def[2])
+            btn:ClearAllPoints()
+            btn:SetPoint("RIGHT", row, "RIGHT", x, 0)
             btn:Show()
+            x = x - bw - 4
         end
     end
     for i = #list + 1, #rows do rows[i]:Hide() end
@@ -1043,10 +1108,44 @@ function GL.SetRole(role)
 end
 
 local GUILD_COLS = {
-    { "name", "Name", 105 }, { "class", "Class", 60 }, { "role", "Role", 46 }, { "level", "Lv", 30 },
-    { "online", "Status", 44 }, { "ilvl", "iLvl", 34 }, { "gs", "GS", 40 }, { "attune", "Attuned", 48 },
-    { "zone", "Zone", 62 }, { "saved", "Saved to", 120 },
+    -- key, label, smallest width, comfortable width
+    { "name", "Name", 105, 150 }, { "class", "Class", 58, 76 }, { "role", "Role", 46, 60 },
+    { "level", "Lv", 32, 40 }, { "online", "Status", 50, 62 }, { "ilvl", "iLvl", 36, 46 },
+    { "gs", "GS", 38, 50 }, { "attune", "Attuned", 52, 66 }, { "zone", "Zone", 62, 120 },
+    { "saved", "Saved to", 110, 190 },
 }
+
+-- Column widths for the Guild tab: roomy when the window is wide, tighter when it is small.
+-- Anything left over goes to the text columns (name, zone, saved).
+function GL.GuildWidths()
+    local avail = ((scroll and scroll:GetWidth()) or 640) - 8 - 70 -- 70 = Invite button
+    local sumMin, sumPref = 0, 0
+    for _, c in ipairs(GUILD_COLS) do sumMin, sumPref = sumMin + c[3], sumPref + c[4] end
+    local w = {}
+    if avail >= sumPref then
+        local extra = avail - sumPref
+        local share = { name = 0.3, zone = 0.3, saved = 0.4 }
+        for i, c in ipairs(GUILD_COLS) do
+            w[i] = math.floor(c[4] + extra * (share[c[1]] or 0))
+        end
+    else
+        local t = math.max(0, math.min(1, (avail - sumMin) / (sumPref - sumMin)))
+        for i, c in ipairs(GUILD_COLS) do w[i] = math.floor(c[3] + (c[4] - c[3]) * t) end
+    end
+    return w
+end
+
+layoutGuildBar = function()
+    if not guildBar then return end
+    local w = GL.GuildWidths()
+    local x = 4
+    for i, b in ipairs(guildHeaderBtns) do
+        b:SetWidth(w[i])
+        b:ClearAllPoints()
+        b:SetPoint("LEFT", guildBar, "LEFT", x, 0)
+        x = x + w[i]
+    end
+end
 
 local function updateGuildBar()
     if not guildBar then return end
@@ -1174,7 +1273,7 @@ local PAGES = {
     professions = { "Professions", "Professions and skill levels of everyone running the add-on. Green = maxed." },
     raid = { "Raid manager", "Plan raid groups, loot rules and the auto-reply. Click a player, then another slot, to swap." },
     players = { "Players", "Your private player book: rate people you grouped with and keep auto-invite / auto-decline lists. Only stored on your computer." },
-    whispers = { "Whispers", "People who whispered you, newest first. Invite or decline right here." },
+    whispers = { "Whispers", "One line per player, newest first. + unfolds the conversation, Locate shows where they are." },
     info = { "Info", "Add-on status, commands and where to get updates." },
 }
 local TAB_ORDER = {
@@ -1227,53 +1326,70 @@ end
 
 local function buildInfoTab()
     ---------------------------------------------------------------- info tab
-    infoPanel = CreateFrame("Frame", nil, frame)
+    infoPanel = CreateFrame("ScrollFrame", "GuildLockoutsInfoScroll", frame, "UIPanelScrollFrameTemplate")
     infoPanel:SetPoint("TOPLEFT", frame, "TOPLEFT", SIDE_W + 14, -(HEADER_H + TAB_H + 54))
-    infoPanel:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -20, BOTTOM_H + 6)
+    infoPanel:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -28, BOTTOM_H + 6)
     infoPanel:Hide()
+    local ic = CreateFrame("Frame", nil, infoPanel)
+    ic:SetSize(640, 530)
+    infoPanel:SetScrollChild(ic)
 
     local function infoHeading(text, x, y, w)
-        local fs = infoPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+        local fs = ic:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
         fs:SetPoint("TOPLEFT", x, y)
         fs:SetText(text)
-        local ln = infoPanel:CreateTexture(nil, "ARTWORK")
+        local ln = ic:CreateTexture(nil, "ARTWORK")
         ln:SetPoint("TOPLEFT", x, y - 22)
         ln:SetSize(w, 1)
         ln:SetColorTexture(unpack(T.line))
     end
-    local function infoText(x, y, w, font)
-        local fs = infoPanel:CreateFontString(nil, "OVERLAY", font or "GameFontHighlight")
+    local function infoText(x, y, w, font, spacing)
+        local fs = ic:CreateFontString(nil, "OVERLAY", font or "GameFontHighlight")
         fs:SetPoint("TOPLEFT", x, y)
         fs:SetWidth(w)
         fs:SetJustifyH("LEFT")
         fs:SetJustifyV("TOP")
-        fs:SetSpacing(4)
+        fs:SetSpacing(spacing or 4)
         return fs
     end
 
+    -- status (left) and commands (right)
     infoHeading("Add-on status", 0, 0, 320)
-    infoPanel.status = infoText(0, -32, 320)
+    infoPanel.status = infoText(0, -32, 320, "GameFontHighlightSmall", 4)
 
-    infoHeading("Useful commands", 350, 0, 320)
-    local cmds = infoText(350, -32, 320, "GameFontHighlightSmall")
+    infoHeading("Useful commands", 350, 0, 290)
+    local cmds = infoText(350, -32, 290, "GameFontHighlightSmall", 4)
     cmds:SetText(table.concat({
-        "/glk  Open or close the window",
-        "/glk role tank|healer|dps  Set your role",
-        "/glk minimap  Show or hide the minimap button",
-        "/glk remind  Event reminders and popups on/off",
-        "/glk attendance  Attendance of your events",
-        "/glk share  Download link for guildmates",
-        "/glk reset  Clear cached data and ask again",
-        "/glk debug  Diagnostics for bug reports",
-        "/glk skills  Profession diagnostics",
+        "|cffffd21a/glk|r  Open or close the window",
+        "|cffffd21a/glk role|r tank|healer|dps  Set your role",
+        "|cffffd21a/glk minimap|r  Show or hide the minimap button",
+        "|cffffd21a/glk remind|r  Event reminders and popups on or off",
+        "|cffffd21a/glk attendance|r  Attendance of your events",
+        "|cffffd21a/glk share|r  Download link for guildmates",
+        "|cffffd21a/glk refresh|r  Ask everyone for fresh data",
+        "|cffffd21a/glk reset|r  Clear cached data and ask again",
+        "|cffffd21a/glk debug|r, |cffffd21a/glk skills|r  Diagnostics",
     }, "\n"))
 
-    infoHeading("Updates and support", 0, -240, 670)
-    local urlLabel = infoText(0, -270, 670, "GameFontDisableSmall")
+    -- quick guide
+    infoHeading("Quick guide", 0, -264, 640)
+    local guide = infoText(0, -296, 640, "GameFontHighlightSmall", 4)
+    guide:SetText(table.concat({
+        "|cffffd21aLockouts|r  who is saved where, and when resets line up   |cffffd21aEvents|r  signups, roles, reminders",
+        "|cffffd21aGuild|r  roster with iLvl, GS, attunement and saves   |cffffd21aGroup|r  your party or raid in detail",
+        "|cffffd21aRaid|r  group planner, loot rules, auto-reply, open spots, templates",
+        "|cffffd21aWhispers|r  inbox with Invite / Decline   |cffffd21aPlayers|r  private ratings, auto-invite / decline lists",
+        "|cffffd21aProfessions|r  skills of everyone with the add-on",
+        "|cff808080A \"?\" means that player does not run the add-on (or an older version), so the data is unknown.|r",
+    }, "\n"))
+
+    -- updates and support
+    infoHeading("Updates and support", 0, -404, 640)
+    local urlLabel = infoText(0, -434, 640, "GameFontDisableSmall")
     urlLabel:SetText("Download the latest version, read the release notes or report a bug here (Ctrl+C to copy):")
-    local urlBox = CreateFrame("EditBox", nil, infoPanel, "BackdropTemplate")
+    local urlBox = CreateFrame("EditBox", nil, ic, "BackdropTemplate")
     urlBox:SetSize(420, 24)
-    urlBox:SetPoint("TOPLEFT", 0, -290)
+    urlBox:SetPoint("TOPLEFT", 0, -454)
     flatBackdrop(urlBox, { 0.04, 0.035, 0.03, 1 }, T.line)
     urlBox:SetFontObject("GameFontHighlightSmall")
     urlBox:SetTextInsets(8, 8, 0, 0)
@@ -1286,9 +1402,9 @@ local function buildInfoTab()
     infoPanel.urlBox = urlBox
 
     local function infoButton(label, x, w, fn)
-        local b = flatButton(infoPanel)
+        local b = flatButton(ic)
         b:SetSize(w, 24)
-        b:SetPoint("TOPLEFT", x, -326)
+        b:SetPoint("TOPLEFT", x, -490)
         b:SetText(label)
         b:SetScript("OnClick", fn)
         return b
@@ -1296,8 +1412,6 @@ local function buildInfoTab()
     infoButton("Share", 0, 90, function() GL.ShowShare() end)
     infoButton("Run diagnostics", 100, 130, function() SlashCmdList.GUILDLOCKOUTS("debug") end)
     infoButton("Reset cached data", 240, 150, function() StaticPopup_Show("GUILDLOCKOUTS_RESET") end)
-
-
 end
 
 local function buildRaidTab(raidSideText)
@@ -1405,8 +1519,26 @@ local function buildRaidTab(raidSideText)
         b:HookScript("OnLeave", function() GameTooltip:Hide() end)
         return b
     end
-    local tanksBtn = stepper(190, 150, "tanks5", "Tanks per 5: 0.5", "Tanks wanted per 5 players")
-    local healBtn = stepper(348, 160, "heal5", "Healers per 5: 1", "Healers wanted per 5 players")
+    local tanksBtn = stepper(190, 140, "tanks5", "Tanks per 5: 0.5", "Tanks wanted per 5 players")
+    local healBtn = stepper(336, 150, "heal5", "Healers per 5: 1", "Healers wanted per 5 players")
+
+    rLabel("Min GS", 496, -159)
+    local minBox = rEdit(546, -154, 70)
+    minBox:SetNumeric(true)
+    minBox:SetMaxLetters(5)
+    minBox:SetScript("OnTextChanged", function(self, user)
+        if user then
+            GL.RaidDB().minGS = tonumber(self:GetText()) or 0
+            GL.RefreshRaid()
+        end
+    end)
+    minBox:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine("Minimum gear score", 1, 0.82, 0.1)
+        GameTooltip:AddLine("0 = off. Nobody is declined for it. Players in your group below this number are flagged in red (chat, Group tab, Raid tab) as soon as their gear score is known: from the add-on, a tooltip, or by inspecting them (they have to be close).", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    minBox:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
     rLabel("Auto-response", 0, -189)
     local replyBox = rEdit(100, -184, 440)
@@ -1638,6 +1770,7 @@ local function buildRaidTab(raidSideText)
         tanksBtn:SetText("Tanks per 5: " .. r.tanks5)
         healBtn:SetText("Healers per 5: " .. r.heal5)
         if not replyBox:HasFocus() then replyBox:SetText(r.reply or "") end
+        if not minBox:HasFocus() then minBox:SetText((r.minGS or 0) > 0 and tostring(r.minGS) or "") end
         if not closedBox:HasFocus() then closedBox:SetText(r.closedReply or "") end
         for _, b in ipairs(spotBtns) do
             local closed = (b.kind == "class" and r.closed or r.closedRoles)[b.id]
@@ -1673,25 +1806,31 @@ local function buildRaidTab(raidSideText)
             local m = key and by[key]
             c.key, c.info = key, m
             local g = math.ceil(slot / 5)
-            c.gsFs:SetText(m and m.gs and ((m.gsApprox and "~" or "") .. m.gs) or "")
+            local low = m and GL.GSBelowMin(m.gs)
+            local gsText = m and m.gs and ((m.gsApprox and "~" or "") .. m.gs) or ""
+            c.gsFs:SetText(low and ("|cffff4040" .. gsText .. "|r") or gsText)
             if not key then
                 c.fs:SetText("")
                 c:SetBackdropColor(0, 0, 0, 0.30)
             elseif m then
-                c.fs:SetText((ROLE_TAG[m.role] or ROLE_TAG.DPS) .. " " .. colorClass(m.class, GL.Short(key)))
+                c.fs:SetText((ROLE_TAG[m.role] or ROLE_TAG.DPS) .. " " .. colorClass(m.class, GL.Short(key))
+                    .. (low and " |cffff4040!|r" or ""))
                 if inRaid and m.subgroup ~= g then c:SetBackdropColor(0.45, 0.27, 0.05, 0.9) else c:SetBackdropColor(1, 1, 1, 0.08) end
             else
                 c.fs:SetText("|cff808080" .. GL.Short(key) .. "|r")
                 c:SetBackdropColor(0, 0, 0, 0.30)
             end
-            if selSlot == slot then c:SetBackdropBorderColor(unpack(T.gold)) else c:SetBackdropBorderColor(unpack(T.line)) end
+            if selSlot == slot then c:SetBackdropBorderColor(unpack(T.gold))
+            elseif low then c:SetBackdropBorderColor(1, 0.25, 0.25, 1)
+            else c:SetBackdropBorderColor(unpack(T.line)) end
         end
 
         -- Per group: average gear score of the players planned there.
-        local gSum, gN, gI, tSum, tN, iSum, iN = {}, {}, {}, 0, 0, 0, 0
+        local gSum, gN, gI, tSum, tN, iSum, iN, underMinN = {}, {}, {}, 0, 0, 0, 0, 0
         for slot, key in pairs(r.plan) do
             local m = by[key]
             if m then
+                if GL.GSBelowMin(m.gs) then underMinN = underMinN + 1 end
                 local g = math.ceil(slot / 5)
                 gI[g] = (gI[g] or 0) + 1
                 if m.gs then
@@ -1715,6 +1854,7 @@ local function buildRaidTab(raidSideText)
             "",
             "Avg ilvl: " .. (iN > 0 and math.floor(iSum / iN + 0.5) or "?"),
             "Avg GS: " .. (tN > 0 and math.floor(tSum / tN + 0.5) or "?"),
+            ((r.minGS or 0) > 0) and ("Under min GS: |cffff6060" .. underMinN .. "|r") or "",
             "",
             "Loot: " .. GL.RaidLootText(),
             "",
@@ -1722,6 +1862,222 @@ local function buildRaidTab(raidSideText)
             "Filled: " .. GL.RaidClosedText(),
         }, "\n"))
     end
+    end
+
+end
+
+local function buildPlayersSide(panel, navGroup, caption)
+    do
+        local pp = panel("players")
+        navGroup(pp, "players", "SHOW",
+            { { "all", "Everyone" }, { "rated", "Rated" }, { "invite", "Auto-invite" },
+              { "decline", "Auto-decline" }, { "recent", "Recent, not rated" } },
+            function(k) playerView = k end)
+        caption(pp, "ADD BY NAME", -176)
+        local box = CreateFrame("EditBox", nil, pp, "BackdropTemplate")
+        box:SetSize(SIDE_W - 24, 24)
+        box:SetPoint("TOPLEFT", 12, -194)
+        flatBackdrop(box, { 0.04, 0.035, 0.03, 1 }, T.line)
+        box:SetFontObject("GameFontHighlightSmall")
+        box:SetTextInsets(6, 6, 0, 0)
+        box:SetAutoFocus(false)
+        box:SetMaxLetters(40)
+        box:SetScript("OnEscapePressed", box.ClearFocus)
+        box:SetScript("OnEnterPressed", box.ClearFocus)
+        box:SetScript("OnEditFocusGained", function(self) self:SetBackdropBorderColor(unpack(T.gold)) end)
+        box:SetScript("OnEditFocusLost", function(self) self:SetBackdropBorderColor(unpack(T.line)) end)
+        -- Suggestions while typing: your friends and your guild.
+        local sug = CreateFrame("Frame", nil, pp, "BackdropTemplate")
+        sug:SetFrameStrata("DIALOG")
+        sug:SetWidth(SIDE_W - 24)
+        sug:SetPoint("TOPLEFT", box, "BOTTOMLEFT", 0, -2)
+        flatBackdrop(sug, T.btn, T.gold)
+        sug:Hide()
+        sug.items = {}
+
+        local function collect(q)
+            q = q:lower()
+            local out, seen = {}, {}
+            local function add(name, tag, class)
+                if not name or name == "" then return end
+                local short = GL.Short(name)
+                local low = short:lower()
+                if seen[low] or GL.IsMe(short) then return end
+                local rank = (low:sub(1, #q) == q) and 1 or (low:find(" " .. q, 1, true) and 2)
+                if not rank then return end
+                seen[low] = true
+                out[#out + 1] = { name = short, tag = tag, class = class, rank = rank }
+            end
+            local nf = (C_FriendList and C_FriendList.GetNumFriends and C_FriendList.GetNumFriends())
+                or (GetNumFriends and GetNumFriends()) or 0
+            for i = 1, nf do
+                local info = C_FriendList and C_FriendList.GetFriendInfoByIndex and C_FriendList.GetFriendInfoByIndex(i)
+                local name = info and info.name or (GetFriendInfo and (GetFriendInfo(i)))
+                add(name, "friend")
+            end
+            for i = 1, (GetNumGuildMembers() or 0) do
+                local name, _, _, _, _, _, _, _, _, _, classFile = GetGuildRosterInfo(i)
+                add(name, "guild", classFile)
+            end
+            table.sort(out, function(x, y)
+                if x.rank ~= y.rank then return x.rank < y.rank end
+                return x.name:lower() < y.name:lower()
+            end)
+            while #out > 7 do out[#out] = nil end
+            return out
+        end
+
+        local function showSuggestions()
+            local q = strtrim(box:GetText() or "")
+            if q == "" or not box:HasFocus() then sug:Hide() return end
+            local list = collect(q)
+            if #list == 0 then sug:Hide() return end
+            for i, e in ipairs(list) do
+                local it = sug.items[i]
+                if not it then
+                    it = CreateFrame("Button", nil, sug)
+                    it:SetSize(SIDE_W - 28, 18)
+                    it:SetPoint("TOPLEFT", 2, -2 - (i - 1) * 18)
+                    it.text = it:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                    it.text:SetPoint("LEFT", 4, 0)
+                    it.tag = it:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+                    it.tag:SetPoint("RIGHT", -4, 0)
+                    local hl = it:CreateTexture(nil, "HIGHLIGHT")
+                    hl:SetAllPoints()
+                    hl:SetColorTexture(1, 1, 1, 0.15)
+                    sug.items[i] = it
+                end
+                it.text:SetText(e.class and colorClass(e.class, e.name) or e.name)
+                it.tag:SetText(e.tag)
+                it:SetScript("OnClick", function()
+                    box:SetText(e.name)
+                    box:SetCursorPosition(#e.name)
+                    sug:Hide()
+                end)
+                it:Show()
+            end
+            for i = #list + 1, #sug.items do sug.items[i]:Hide() end
+            sug:SetHeight(#list * 18 + 4)
+            sug:Show()
+        end
+        box:HookScript("OnTextChanged", function(_, user) if user then showSuggestions() end end)
+        box:HookScript("OnEditFocusGained", function() GL.RequestGuildRoster() end)
+        box:HookScript("OnEditFocusLost", function() C_Timer.After(0.2, function() sug:Hide() end) end)
+        box:HookScript("OnEnterPressed", function() sug:Hide() end)
+        box:HookScript("OnEscapePressed", function() sug:Hide() end)
+
+        local function addBtn(y, label, list)
+            local b = flatButton(pp)
+            b:SetSize(SIDE_W - 24, 22)
+            b:SetPoint("TOPLEFT", 12, y)
+            b:SetText(label)
+            b:SetScript("OnClick", function()
+                if GL.PlayerAdd(box:GetText(), list) then box:SetText(""); box:ClearFocus() end
+            end)
+        end
+        addBtn(-224, "Add to auto-invite", "invite")
+        addBtn(-250, "Add to auto-decline", "decline")
+        -- Export / import / share bar above the list.
+        playerBar = CreateFrame("Frame", nil, frame)
+        playerBar:SetHeight(24)
+        playerBar:SetPoint("TOPLEFT", frame, "TOPLEFT", SIDE_W + 12, -(HEADER_H + TAB_H + 54))
+        playerBar:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -28, -(HEADER_H + TAB_H + 54))
+        playerBar:Hide()
+        local expBtn = flatButton(playerBar)
+        expBtn:SetSize(120, 24)
+        expBtn:SetPoint("LEFT", 0, 0)
+        expBtn:SetText("Export / Share")
+        expBtn:SetScript("OnClick", function() GL.ShowListDialog("export") end)
+        local impBtn = flatButton(playerBar)
+        impBtn:SetSize(80, 24)
+        impBtn:SetPoint("LEFT", expBtn, "RIGHT", 6, 0)
+        impBtn:SetText("Import")
+        impBtn:SetScript("OnClick", function() GL.ShowListDialog("import") end)
+        local barHint = playerBar:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        barHint:SetPoint("LEFT", impBtn, "RIGHT", 12, 0)
+        barHint:SetText("Share the auto-invite / auto-decline lists with officers and raid leaders.")
+
+        -- Dialog: copy the list as text, send it to the guild or group, or paste one in.
+        local dlg
+        function GL.ShowListDialog(kind)
+            if not dlg then
+                dlg = CreateFrame("Frame", "GuildLockoutsListDialog", UIParent, "BackdropTemplate")
+                dlg:SetSize(520, 214)
+                dlg:SetPoint("CENTER")
+                dlg:SetFrameStrata("DIALOG")
+                dlg:EnableMouse(true)
+                flatBackdrop(dlg, T.bg, T.gold)
+                tinsert(UISpecialFrames, "GuildLockoutsListDialog")
+                dlg.title = dlg:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+                dlg.title:SetPoint("TOPLEFT", 16, -14)
+                dlg.info = dlg:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                dlg.info:SetPoint("TOPLEFT", 16, -46)
+                dlg.info:SetWidth(488)
+                dlg.info:SetJustifyH("LEFT")
+                dlg.box = CreateFrame("EditBox", nil, dlg, "BackdropTemplate")
+                dlg.box:SetSize(488, 26)
+                dlg.box:SetPoint("TOPLEFT", 16, -104)
+                flatBackdrop(dlg.box, { 0.04, 0.035, 0.03, 1 }, T.line)
+                dlg.box:SetFontObject("GameFontHighlightSmall")
+                dlg.box:SetTextInsets(8, 8, 0, 0)
+                dlg.box:SetAutoFocus(false)
+                dlg.box:SetMaxLetters(0)
+                dlg.box:SetScript("OnEscapePressed", dlg.box.ClearFocus)
+                dlg.box:SetScript("OnEditFocusGained", function(self) self:SetBackdropBorderColor(unpack(T.gold)); if dlg.kind == "export" then self:HighlightText() end end)
+                dlg.box:SetScript("OnEditFocusLost", function(self) self:SetBackdropBorderColor(unpack(T.line)) end)
+                dlg.box:SetScript("OnTextChanged", function(self, user)
+                    if user and dlg.kind == "export" and dlg.text then self:SetText(dlg.text); self:HighlightText() end
+                end)
+                dlg.guildBtn = flatButton(dlg)
+                dlg.guildBtn:SetSize(130, 24)
+                dlg.guildBtn:SetPoint("BOTTOMLEFT", 16, 16)
+                dlg.guildBtn:SetText("Send to guild")
+                dlg.guildBtn:SetScript("OnClick", function() GL.PlayerShare("GUILD") end)
+                dlg.groupBtn = flatButton(dlg)
+                dlg.groupBtn:SetSize(130, 24)
+                dlg.groupBtn:SetPoint("LEFT", dlg.guildBtn, "RIGHT", 8, 0)
+                dlg.groupBtn:SetText("Send to group")
+                dlg.groupBtn:SetScript("OnClick", function() GL.PlayerShare(GL.GroupChannel()) end)
+                dlg.goBtn = flatButton(dlg)
+                dlg.goBtn:SetSize(130, 24)
+                dlg.goBtn:SetPoint("BOTTOMLEFT", 16, 16)
+                dlg.goBtn:SetText("Import list")
+                dlg.goBtn:SetScript("OnClick", function()
+                    if GL.PlayerImport(dlg.box:GetText()) then dlg:Hide() end
+                end)
+                local close = flatButton(dlg)
+                close:SetSize(90, 24)
+                close:SetPoint("BOTTOMRIGHT", -16, 16)
+                close:SetText("Close")
+                close:SetScript("OnClick", function() dlg:Hide() end)
+            end
+            dlg.kind = kind
+            if kind == "export" then
+                local text, nI, nD = GL.PlayerExport()
+                dlg.text = text
+                dlg.title:SetText("Export / share player lists")
+                dlg.info:SetText(("%d auto-invite and %d auto-decline players. Copy the text below (Ctrl+C) and send it to someone, "
+                    .. "or press a Send button: guildmates / group members who run the add-on get a question and can accept or decline. "
+                    .. "Ratings are never shared."):format(nI, nD))
+                dlg.box:SetText(text)
+                dlg.guildBtn:Show(); dlg.groupBtn:Show(); dlg.goBtn:Hide()
+            else
+                dlg.text = nil
+                dlg.title:SetText("Import player lists")
+                dlg.info:SetText("Paste a list exported by another player (it starts with GLP1:) and press Import. "
+                    .. "Players are added to your lists. Entries you already have are kept as they are.")
+                dlg.box:SetText("")
+                dlg.guildBtn:Hide(); dlg.groupBtn:Hide(); dlg.goBtn:Show()
+            end
+            dlg:Show()
+            dlg.box:SetFocus()
+        end
+
+        local hint = pp:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        hint:SetPoint("TOPLEFT", 12, -282)
+        hint:SetWidth(SIDE_W - 24)
+        hint:SetJustifyH("LEFT")
+        hint:SetText("Lists act only while Raid manager is ON: whispers asking for a spot are invited or declined for you.")
     end
 
 end
@@ -1935,138 +2291,7 @@ local function build()
         clear:SetScript("OnClick", function() GL.WhisperClear() end)
     end
 
-    do
-        local pp = panel("players")
-        navGroup(pp, "players", "SHOW",
-            { { "all", "Everyone" }, { "rated", "Rated" }, { "invite", "Auto-invite" },
-              { "decline", "Auto-decline" }, { "recent", "Recent, not rated" } },
-            function(k) playerView = k end)
-        caption(pp, "ADD BY NAME", -176)
-        local box = CreateFrame("EditBox", nil, pp, "BackdropTemplate")
-        box:SetSize(SIDE_W - 24, 24)
-        box:SetPoint("TOPLEFT", 12, -194)
-        flatBackdrop(box, { 0.04, 0.035, 0.03, 1 }, T.line)
-        box:SetFontObject("GameFontHighlightSmall")
-        box:SetTextInsets(6, 6, 0, 0)
-        box:SetAutoFocus(false)
-        box:SetMaxLetters(40)
-        box:SetScript("OnEscapePressed", box.ClearFocus)
-        box:SetScript("OnEnterPressed", box.ClearFocus)
-        box:SetScript("OnEditFocusGained", function(self) self:SetBackdropBorderColor(unpack(T.gold)) end)
-        box:SetScript("OnEditFocusLost", function(self) self:SetBackdropBorderColor(unpack(T.line)) end)
-        local function addBtn(y, label, list)
-            local b = flatButton(pp)
-            b:SetSize(SIDE_W - 24, 22)
-            b:SetPoint("TOPLEFT", 12, y)
-            b:SetText(label)
-            b:SetScript("OnClick", function()
-                if GL.PlayerAdd(box:GetText(), list) then box:SetText(""); box:ClearFocus() end
-            end)
-        end
-        addBtn(-224, "Add to auto-invite", "invite")
-        addBtn(-250, "Add to auto-decline", "decline")
-        -- Export / import / share bar above the list.
-        playerBar = CreateFrame("Frame", nil, frame)
-        playerBar:SetHeight(24)
-        playerBar:SetPoint("TOPLEFT", frame, "TOPLEFT", SIDE_W + 12, -(HEADER_H + TAB_H + 54))
-        playerBar:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -28, -(HEADER_H + TAB_H + 54))
-        playerBar:Hide()
-        local expBtn = flatButton(playerBar)
-        expBtn:SetSize(120, 24)
-        expBtn:SetPoint("LEFT", 0, 0)
-        expBtn:SetText("Export / Share")
-        expBtn:SetScript("OnClick", function() GL.ShowListDialog("export") end)
-        local impBtn = flatButton(playerBar)
-        impBtn:SetSize(80, 24)
-        impBtn:SetPoint("LEFT", expBtn, "RIGHT", 6, 0)
-        impBtn:SetText("Import")
-        impBtn:SetScript("OnClick", function() GL.ShowListDialog("import") end)
-        local barHint = playerBar:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        barHint:SetPoint("LEFT", impBtn, "RIGHT", 12, 0)
-        barHint:SetText("Share the auto-invite / auto-decline lists with officers and raid leaders.")
-
-        -- Dialog: copy the list as text, send it to the guild or group, or paste one in.
-        local dlg
-        function GL.ShowListDialog(kind)
-            if not dlg then
-                dlg = CreateFrame("Frame", "GuildLockoutsListDialog", UIParent, "BackdropTemplate")
-                dlg:SetSize(520, 214)
-                dlg:SetPoint("CENTER")
-                dlg:SetFrameStrata("DIALOG")
-                dlg:EnableMouse(true)
-                flatBackdrop(dlg, T.bg, T.gold)
-                tinsert(UISpecialFrames, "GuildLockoutsListDialog")
-                dlg.title = dlg:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-                dlg.title:SetPoint("TOPLEFT", 16, -14)
-                dlg.info = dlg:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-                dlg.info:SetPoint("TOPLEFT", 16, -46)
-                dlg.info:SetWidth(488)
-                dlg.info:SetJustifyH("LEFT")
-                dlg.box = CreateFrame("EditBox", nil, dlg, "BackdropTemplate")
-                dlg.box:SetSize(488, 26)
-                dlg.box:SetPoint("TOPLEFT", 16, -104)
-                flatBackdrop(dlg.box, { 0.04, 0.035, 0.03, 1 }, T.line)
-                dlg.box:SetFontObject("GameFontHighlightSmall")
-                dlg.box:SetTextInsets(8, 8, 0, 0)
-                dlg.box:SetAutoFocus(false)
-                dlg.box:SetMaxLetters(0)
-                dlg.box:SetScript("OnEscapePressed", dlg.box.ClearFocus)
-                dlg.box:SetScript("OnEditFocusGained", function(self) self:SetBackdropBorderColor(unpack(T.gold)); if dlg.kind == "export" then self:HighlightText() end end)
-                dlg.box:SetScript("OnEditFocusLost", function(self) self:SetBackdropBorderColor(unpack(T.line)) end)
-                dlg.box:SetScript("OnTextChanged", function(self, user)
-                    if user and dlg.kind == "export" and dlg.text then self:SetText(dlg.text); self:HighlightText() end
-                end)
-                dlg.guildBtn = flatButton(dlg)
-                dlg.guildBtn:SetSize(130, 24)
-                dlg.guildBtn:SetPoint("BOTTOMLEFT", 16, 16)
-                dlg.guildBtn:SetText("Send to guild")
-                dlg.guildBtn:SetScript("OnClick", function() GL.PlayerShare("GUILD") end)
-                dlg.groupBtn = flatButton(dlg)
-                dlg.groupBtn:SetSize(130, 24)
-                dlg.groupBtn:SetPoint("LEFT", dlg.guildBtn, "RIGHT", 8, 0)
-                dlg.groupBtn:SetText("Send to group")
-                dlg.groupBtn:SetScript("OnClick", function() GL.PlayerShare(GL.GroupChannel()) end)
-                dlg.goBtn = flatButton(dlg)
-                dlg.goBtn:SetSize(130, 24)
-                dlg.goBtn:SetPoint("BOTTOMLEFT", 16, 16)
-                dlg.goBtn:SetText("Import list")
-                dlg.goBtn:SetScript("OnClick", function()
-                    if GL.PlayerImport(dlg.box:GetText()) then dlg:Hide() end
-                end)
-                local close = flatButton(dlg)
-                close:SetSize(90, 24)
-                close:SetPoint("BOTTOMRIGHT", -16, 16)
-                close:SetText("Close")
-                close:SetScript("OnClick", function() dlg:Hide() end)
-            end
-            dlg.kind = kind
-            if kind == "export" then
-                local text, nI, nD = GL.PlayerExport()
-                dlg.text = text
-                dlg.title:SetText("Export / share player lists")
-                dlg.info:SetText(("%d auto-invite and %d auto-decline players. Copy the text below (Ctrl+C) and send it to someone, "
-                    .. "or press a Send button: guildmates / group members who run the add-on get a question and can accept or decline. "
-                    .. "Ratings are never shared."):format(nI, nD))
-                dlg.box:SetText(text)
-                dlg.guildBtn:Show(); dlg.groupBtn:Show(); dlg.goBtn:Hide()
-            else
-                dlg.text = nil
-                dlg.title:SetText("Import player lists")
-                dlg.info:SetText("Paste a list exported by another player (it starts with GLP1:) and press Import. "
-                    .. "Players are added to your lists. Entries you already have are kept as they are.")
-                dlg.box:SetText("")
-                dlg.guildBtn:Hide(); dlg.groupBtn:Hide(); dlg.goBtn:Show()
-            end
-            dlg:Show()
-            dlg.box:SetFocus()
-        end
-
-        local hint = pp:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        hint:SetPoint("TOPLEFT", 12, -282)
-        hint:SetWidth(SIDE_W - 24)
-        hint:SetJustifyH("LEFT")
-        hint:SetText("Lists act only while Raid manager is ON: whispers asking for a spot are invited or declined for you.")
-    end
+    buildPlayersSide(panel, navGroup, caption)
 
     local raidSideText
     do
@@ -2192,7 +2417,10 @@ local function build()
     content:SetSize(ROW_W, 1)
     scroll:SetScrollChild(content)
     scroll:SetScript("OnSizeChanged", function(self, w)
-        if w and w > 0 then content:SetWidth(w) end
+        if w and w > 0 then
+            content:SetWidth(w)
+            if mode == "guild" or mode == "whispers" then GL.RequestRefresh() end
+        end
     end)
 
     buildInfoTab()
@@ -2213,7 +2441,7 @@ local function build()
         b:SetSize(w, 20)
         b:SetPoint("LEFT", guildBar, "LEFT", x, 0)
         b.fs = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        b.fs:SetPoint("LEFT", b, "LEFT", key == "name" and 16 or 0, 0)
+        b.fs:SetPoint("LEFT", b, "LEFT", key == "name" and 12 or 0, 0)
         local hl = b:CreateTexture(nil, "HIGHLIGHT")
         hl:SetAllPoints()
         hl:SetColorTexture(1, 1, 1, 0.12)
@@ -2685,6 +2913,8 @@ SlashCmdList.GUILDLOCKOUTS = function(msg)
         end
         local m = GL.members[GL.me]
         GL.Print("stored: " .. (m and m.profs and GL.ProfsString(m.profs) or "nil"))
+    elseif cmd == "gs" then
+        GL.DumpTooltipGS()
     elseif cmd == "refresh" then
         if RequestRaidInfo then RequestRaidInfo() end
         GL.Hello()

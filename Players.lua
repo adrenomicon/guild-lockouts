@@ -12,8 +12,35 @@ function GL.PlayerDB()
     return GL.db.players
 end
 
+-- Exact key first, then ignoring upper/lower case (names typed by hand).
 function GL.PlayerGet(key)
-    return GL.db and GL.db.players and GL.db.players[key]
+    local db = GL.db and GL.db.players
+    if not db or not key then return nil end
+    if db[key] then return db[key] end
+    local lower = key:lower()
+    for k, p in pairs(db) do
+        if k:lower() == lower then return p end
+    end
+end
+
+-- Class and role of a listed player: from the add-on, the last group, a whisper or the guild roster.
+function GL.PlayerInfo(p)
+    local m = GL.members[p.key]
+    local class = (m and m.class) or p.class
+    local role = (m and m.role) or p.role
+    if not class then
+        local w = GL.db.whispers and GL.db.whispers[p.key]
+        class = w and w.class
+        if not class and IsInGuild() then
+            local short = GL.Short(p.key):lower()
+            for i = 1, (GetNumGuildMembers() or 0) do
+                local name, _, _, _, _, _, _, _, _, _, file = GetGuildRosterInfo(i)
+                if name and GL.Short(name):lower() == short then class = file break end
+            end
+        end
+    end
+    if class and class ~= p.class then p.class = class end
+    return class, role
 end
 
 local function prune()
@@ -50,6 +77,8 @@ function GL.RecordAllies()
                 local _, class = UnitClass(unit)
                 p.class = class or p.class
                 p.level = UnitLevel(unit) or p.level
+                local assigned = UnitGroupRolesAssigned and UnitGroupRolesAssigned(unit)
+                p.role = ({ TANK = "TANK", HEALER = "HEALER", DAMAGER = "DPS" })[assigned or ""] or p.role
                 p.at, p.where = now, where
             end
         end
@@ -80,12 +109,10 @@ function GL.PlayerAdd(name, list)
         GL.Print("Type a player name first.")
         return false
     end
-    local first = name:match("^[^-]+")
-    local rest = name:sub(#first + 1)
-    name = first:sub(1, 1):upper() .. first:sub(2):lower() .. rest
-    local key = GL.Key(name)
+    local key = GL.Key(name) -- keeps the spelling you typed (names can have two parts)
     local db = GL.PlayerDB()
-    local p = db[key] or { key = key }
+    local p = GL.PlayerGet(key) or { key = key }
+    key = p.key
     db[key] = p
     p.list = list
     GL.Print(("%s added to the %s list."):format(GL.Short(key), list == "invite" and "auto-invite" or "auto-decline"))

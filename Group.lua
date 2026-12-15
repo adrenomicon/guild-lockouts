@@ -73,6 +73,8 @@ function GL.GetGroupInfo()
             local gs, gsApprox
             if m and (m.gs or 0) > 0 then
                 gs = m.gs
+            elseif GL.SeenGS(key) then
+                gs = GL.SeenGS(key)
             elseif GL.inspected[key] and GL.inspected[key].gs then
                 gs, gsApprox = GL.inspected[key].gs, true
             end
@@ -219,6 +221,7 @@ local function finish(ilvl, gs)
     GL.inspected[current.key] = c
     current = nil
     if ClearInspectPlayer then ClearInspectPlayer() end
+    if GL.CheckMinGS then GL.CheckMinGS() end
     GL.RequestRefresh()
 end
 
@@ -243,3 +246,133 @@ local function tick()
 end
 
 C_Timer.NewTicker(2.5, tick)
+
+---------------------------------------------------------------------------
+-- Gear score seen in tooltips
+-- WoW Forever's own player tooltip (and the GearScore (Forever) add-on) already show a
+-- gear score for players you point at. We read that number off the tooltip and remember it,
+-- so the Group, Raid, Guild and Whispers tabs can show it without inspecting again.
+---------------------------------------------------------------------------
+
+local SEEN_TTL, SEEN_MAX = 7 * 86400, 300
+
+function GL.NoteGS(key, gs)
+    if not key or not gs or gs <= 0 then return end
+    local db = GL.db
+    db.gsSeen = db.gsSeen or {}
+    db.gsSeen[key] = { gs = gs, at = time() }
+    local n, oldest = 0, nil
+    for k, e in pairs(db.gsSeen) do
+        if time() - e.at > SEEN_TTL then db.gsSeen[k] = nil
+        else
+            n = n + 1
+            if not oldest or e.at < db.gsSeen[oldest].at then oldest = k end
+        end
+    end
+    if n > SEEN_MAX and oldest then db.gsSeen[oldest] = nil end
+    GL.RequestRefresh()
+end
+
+function GL.SeenGS(key)
+    local e = GL.db and GL.db.gsSeen and GL.db.gsSeen[key]
+    if e and time() - e.at <= SEEN_TTL then return e.gs end
+end
+
+function GL.ParseGS(lines)
+    for _, t in ipairs(lines) do
+        local s = t:gsub("|c%x%x%x%x%x%x%x%x", "")
+        s = s:gsub("|r", "")
+        local n = s:match("GearScore%s*:%s*(%d+)") or s:match("^%s*GS%s*:?%s*(%d+)")
+        if n then return tonumber(n) end
+    end
+end
+
+local function tooltipLines(tip)
+    local out = {}
+    local name = tip:GetName()
+    for i = 1, tip:NumLines() do
+        local l, r = _G[name .. "TextLeft" .. i], _G[name .. "TextRight" .. i]
+        local text = (l and l:GetText() or "") .. " " .. (r and r:GetText() or "")
+        out[#out + 1] = text
+    end
+    return out
+end
+
+local function scanMouseover()
+    local ok = pcall(function()
+        local _, unit = GameTooltip:GetUnit()
+        if not unit or not UnitIsPlayer(unit) or UnitIsUnit(unit, "player") then return end
+        local key = GL.UnitKey(unit)
+        local gs = key and GL.ParseGS(tooltipLines(GameTooltip))
+        if gs then GL.NoteGS(key, gs) end
+    end)
+    return ok
+end
+
+local function onTooltipUnit()
+    -- Other add-ons add their lines a moment later; look once everything is there.
+    C_Timer.After(0.1, scanMouseover)
+end
+if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
+    TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, onTooltipUnit)
+elseif GameTooltip and GameTooltip.HookScript then
+    GameTooltip:HookScript("OnTooltipSetUnit", onTooltipUnit)
+end
+
+-- /glk gs: show what the tooltip offers for your target, so we can see where the number comes from.
+-- Every step is guarded: tooltip text can be a "secret" value that errors when read.
+local function lineText(ln)
+    local ok, text = pcall(function() return (ln.leftText or "") .. " " .. (ln.rightText or "") end)
+    return ok and text or "<secret or unreadable>"
+end
+
+function GL.DumpTooltipGS()
+    local unit = UnitExists("target") and "target" or (UnitExists("mouseover") and "mouseover")
+    if not unit or not UnitIsPlayer(unit) then
+        GL.Print("Target a player first, then type /glk gs.")
+        return
+    end
+    local function step(title, fn)
+        local ok, err = pcall(fn)
+        if not ok then GL.Print(title .. ": error: " .. tostring(err)) end
+    end
+    local function show(title, lines)
+        local okp, gs = pcall(GL.ParseGS, lines)
+        GL.Print(("%s: %d lines, GS found: %s"):format(title, #lines, okp and tostring(gs) or "unreadable"))
+        for i, l in ipairs(lines) do GL.Print("  " .. i .. ": " .. l) end
+    end
+    local function fromData(title, data)
+        if type(data) ~= "table" or type(data.lines) ~= "table" then
+            GL.Print(title .. ": no data")
+            return
+        end
+        local lines = {}
+        for _, ln in ipairs(data.lines) do lines[#lines + 1] = lineText(ln) end
+        show(title, lines)
+    end
+
+    step("C_TooltipInfo.GetUnit", function()
+        if not (C_TooltipInfo and C_TooltipInfo.GetUnit) then GL.Print("C_TooltipInfo.GetUnit: not available") return end
+        fromData("C_TooltipInfo.GetUnit", C_TooltipInfo.GetUnit(unit))
+    end)
+    step("GetHyperlink(unit:GUID)", function()
+        local guid = UnitGUID(unit)
+        if not (guid and C_TooltipInfo and C_TooltipInfo.GetHyperlink) then GL.Print("GetHyperlink: not available") return end
+        fromData("GetHyperlink(unit:GUID)", C_TooltipInfo.GetHyperlink("unit:" .. guid))
+    end)
+    step("GameTooltip:SetUnit", function()
+        local tip = _G.GLScanTip or CreateFrame("GameTooltip", "GLScanTip", UIParent, "GameTooltipTemplate")
+        tip:SetOwner(UIParent, "ANCHOR_NONE")
+        tip:SetUnit(unit)
+        local lines = {}
+        local name = tip:GetName()
+        for i = 1, tip:NumLines() do
+            local l, r = _G[name .. "TextLeft" .. i], _G[name .. "TextRight" .. i]
+            local ok, text = pcall(function() return (l and l:GetText() or "") .. " " .. (r and r:GetText() or "") end)
+            lines[#lines + 1] = ok and text or "<secret or unreadable>"
+        end
+        show("GameTooltip:SetUnit", lines)
+        tip:Hide()
+    end)
+    GL.Print("Done.")
+end

@@ -39,6 +39,7 @@ function GL.OnAddonMsg(prefix, text, channel, sender)
         if not ok then GL.Print("handler error:", err) end
     end
     GL.RequestRefresh()
+    if GL.CheckMinGS then GL.Debounce("mings", 3, GL.CheckMinGS) end
 end
 
 -- Channel to talk to the current party/raid, or nil when solo.

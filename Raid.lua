@@ -11,6 +11,7 @@ local DEFAULTS = {
     msos = true, sr = false, hr = false, lc = false,
     size = "Auto",
     tanks5 = 0.5, heal5 = 1, -- wanted tanks / healers per 5 players, set by the user
+    minGS = 0,               -- players below this gear score get flagged (0 = off)
     reply = "Need %wanted%. Loot: %loot_rules%",
     closedReply = "Sorry, %class% spots are filled right now.",
     declineReply = "Sorry, no spot for you this time. Thanks for asking!",
@@ -317,6 +318,64 @@ function GL.RaidWanted()
     return table.concat(parts, ", ")
 end
 
+---------------------------------------------------------------------------
+-- Minimum gear score: nobody is declined for it; players already in the group are
+-- flagged once their gear score is known (add-on data, tooltip, or inspect).
+---------------------------------------------------------------------------
+
+function GL.GSBelowMin(gs)
+    local min = GL.db and GL.db.raid and GL.db.raid.minGS or 0
+    return min > 0 and gs ~= nil and gs > 0 and gs < min
+end
+
+local gsWarned = {}
+
+function GL.CheckMinGS()
+    if not GL.db or not IsInGroup() then return end
+    local min = GL.RaidDB().minGS or 0
+    if min <= 0 then return end
+    for _, g in ipairs(GL.GetGroupInfo()) do
+        local id = g.key .. ":" .. min
+        if g.gs and g.gs < min and not GL.IsMe(g.key) and not gsWarned[id] then
+            gsWarned[id] = true
+            GL.Print(("|cffff6060%s|r has GS %d, below your minimum of %d%s. The Group tab has a Remove button."):format(
+                GL.Short(g.key), g.gs, min, g.gsApprox and " (estimated by inspecting)" or ""))
+            pcall(PlaySound, SOUNDKIT and SOUNDKIT.RAID_WARNING or 8959)
+        end
+    end
+end
+
+-- Remove a flagged player from the group (asks first).
+StaticPopupDialogs["GUILDLOCKOUTS_REMOVE"] = {
+    text = "%s",
+    button1 = YES or "Yes",
+    button2 = NO or "No",
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    OnAccept = function(_, name)
+        local kick = (C_PartyInfo and C_PartyInfo.UninviteUnit) or UninviteUnit
+        if name and kick then
+            kick(name)
+            GL.Print("Removed " .. name .. " from the group.")
+        end
+    end,
+}
+
+function GL.RemoveFromGroup(e)
+    if not IsInGroup() then return end
+    local canKick = UnitIsGroupLeader("player") or (IsInRaid() and UnitIsGroupAssistant("player"))
+    if not canKick then
+        GL.Print("Only the group leader (or a raid assistant) can remove players.")
+        return
+    end
+    local name = e.unit and UnitName(e.unit)
+    if not name then return end
+    local why = (e.gs and GL.GSBelowMin(e.gs))
+        and (" Their GS is %d, your minimum is %d."):format(e.gs, GL.RaidDB().minGS) or ""
+    StaticPopup_Show("GUILDLOCKOUTS_REMOVE", ("Remove %s from the group?%s"):format(name, why), nil, name)
+end
+
 -- "Hunter, Mage, Tank" of everything switched off.
 function GL.RaidClosedText()
     local r = GL.RaidDB()
@@ -448,6 +507,10 @@ function GL.RecordWhisper(sender, text, guid, isRequest)
     w.text = cleanText(text)
     w.at = time()
     w.n = (w.n or 0) + 1
+    -- Keep the whole conversation, shown nested under the player.
+    w.msgs = w.msgs or {}
+    w.msgs[#w.msgs + 1] = { at = w.at, text = w.text }
+    while #w.msgs > 20 do table.remove(w.msgs, 1) end
     if isRequest then
         w.request = true
         w.status = nil -- asking again: needs a decision again
@@ -516,6 +579,66 @@ function GL.WhisperRemove(w)
     GL.RequestRefresh()
 end
 
+-- Where is the whisperer? Uses the game's /who search (results stay out of the Who window).
+local whoPending
+
+function GL.WhisperLocate(w)
+    if whoPending and GetTime() - whoPending.at < 8 then
+        GL.Print("Still looking up a player, one moment.")
+        return
+    end
+    local send = (C_FriendList and C_FriendList.SendWho) or SendWho
+    if not send then
+        GL.Print("This client cannot look up players.")
+        return
+    end
+    local name = GL.Short(w.sender)
+    whoPending = { key = w.key, name = name:lower(), at = GetTime() }
+    w.locating, w.locFail = true, nil
+    local setUi = (C_FriendList and C_FriendList.SetWhoToUi) or SetWhoToUi
+    if setUi then pcall(setUi, false) end
+    pcall(send, 'n-"' .. name .. '"')
+    C_Timer.After(8, function()
+        if whoPending and whoPending.key == w.key then
+            whoPending = nil
+            w.locating, w.locFail = false, true
+            GL.RequestRefresh()
+        end
+    end)
+    GL.RequestRefresh()
+end
+
+local function onWhoResult()
+    if not whoPending or not GL.db or not GL.db.whispers then return end
+    local w = GL.db.whispers[whoPending.key]
+    local want = whoPending.name
+    local num = 0
+    if C_FriendList and C_FriendList.GetNumWhoResults then num = C_FriendList.GetNumWhoResults() or 0
+    elseif GetNumWhoResults then num = GetNumWhoResults() or 0 end
+    whoPending = nil
+    if not w then return end
+    for i = 1, num do
+        local name, guild, level, class, zone, classFile
+        local info = C_FriendList and C_FriendList.GetWhoInfo and C_FriendList.GetWhoInfo(i)
+        if type(info) == "table" then
+            name, guild, level, class, zone, classFile = info.fullName, info.fullGuildName, info.level, info.classStr, info.area, info.filename
+        elseif GetWhoInfo then
+            local race
+            name, guild, level, race, class, zone, classFile = GetWhoInfo(i)
+        end
+        if name and GL.Short(name):lower() == want then
+            w.zone, w.level, w.guild = zone, level, guild
+            w.class = classFile or w.class
+            w.whoAt = time()
+            w.locating, w.locFail = false, nil
+            GL.RequestRefresh()
+            return
+        end
+    end
+    w.locating, w.locFail = false, true -- offline or hidden
+    GL.RequestRefresh()
+end
+
 function GL.WhisperClear()
     wipe(GL.db.whispers or {})
     GL.UpdateBadges()
@@ -524,7 +647,13 @@ end
 
 local f = CreateFrame("Frame")
 f:RegisterEvent("CHAT_MSG_WHISPER")
-f:SetScript("OnEvent", function(_, _, text, sender, _, _, _, _, _, _, _, _, _, guid)
+f:RegisterEvent("WHO_LIST_UPDATE")
+local onWhisper
+f:SetScript("OnEvent", function(_, event, ...)
+    if event == "WHO_LIST_UPDATE" then onWhoResult() else onWhisper(...) end
+end)
+
+onWhisper = function(text, sender, _, _, _, _, _, _, _, _, _, guid)
     if not GL.db or not GL.me or not sender or GL.IsMe(sender) then return end
     text = text or ""
     local isRequest = looksLikeRequest(text)
@@ -563,7 +692,7 @@ f:SetScript("OnEvent", function(_, _, text, sender, _, _, _, _, _, _, _, _, _, g
         msg = GL.RaidReplyText()
     end
     if msg and msg ~= "" then SendChatMessage(msg:sub(1, 250), "WHISPER", nil, sender) end
-end)
+end
 
 ---------------------------------------------------------------------------
 -- Templates
@@ -586,7 +715,7 @@ function GL.RaidSaveTemplate(name)
     r.templates[name] = {
         plan = copy(r.plan), size = r.size, reply = r.reply,
         msos = r.msos, sr = r.sr, hr = r.hr, lc = r.lc,
-        tanks5 = r.tanks5, heal5 = r.heal5,
+        tanks5 = r.tanks5, heal5 = r.heal5, minGS = r.minGS,
         closed = copy(r.closed), closedRoles = copy(r.closedRoles), closedReply = r.closedReply,
     }
     GL.Print(("Template \"%s\" saved."):format(name))
@@ -601,6 +730,7 @@ function GL.RaidLoadTemplate(name)
     r.size, r.reply = t.size or "Auto", t.reply or DEFAULTS.reply
     r.msos, r.sr, r.hr, r.lc = t.msos, t.sr, t.hr, t.lc
     r.tanks5, r.heal5 = t.tanks5 or r.tanks5, t.heal5 or r.heal5
+    r.minGS = t.minGS or r.minGS
     r.closed, r.closedRoles = copy(t.closed or {}), copy(t.closedRoles or {})
     r.closedReply = t.closedReply or r.closedReply
     r.fromTemplate = true
