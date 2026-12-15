@@ -1,50 +1,76 @@
 # Guild Lockouts
 
-A World of Warcraft: Forever add-on for our guild &lt;Gentlemen Take Polaroids&gt;.
-Shows raid and dungeon lockouts of guild members, lines up resets, and helps organize
-events: signups, roles, item level, attunement, professions, and a roster check
-before you invite.
+A guild manager add-on for World of Warcraft: Forever, made for our guild
+&lt;Gentlemen Take Polaroids&gt; by adrenomicon.
 
-Every guild member must run the add-on. The game has no way to see other players'
-lockouts, so players share their own data with each other through the add-on channel.
+It shows who is saved to which raid, lines up resets, organizes events with signups and
+roles, checks your roster before you invite, plans raid groups and loot rules, and shows
+professions and attunement across the guild.
+
+Every guild member should run the add-on. The game has no way to see other players'
+data, so players share it with each other through a hidden add-on channel (guild chat
+channel, plus party/raid when grouped). Nothing is sent outside the game.
 
 ## Install
 
 1. Download the newest `GuildLockouts-vX.Y.Z.zip` from the
-   [Releases page](https://github.com/adrenomicon/guild-lockouts/releases/latest).
+   [Releases page](https://github.com/adrenomicon/guild-lockouts/releases).
 2. Unzip it into `World of Warcraft\_forever_\Interface\AddOns\` so that the folder
    `GuildLockouts` sits directly inside `AddOns`.
 3. Start the game (or type `/reload`) and open it with `/glk` or the minimap button.
 
 ## Update
 
-Download the newest zip the same way and replace the `GuildLockouts` folder.
-The add-on prints a chat message when a guildmate runs a newer version.
+Download the newest zip the same way, replace the `GuildLockouts` folder and `/reload`.
+The add-on prints a chat message when a guildmate runs a newer version. The **Share**
+button (bottom bar) and the **Info** tab show the download link to copy or post to guild chat.
 
-## What it does
+## Tabs
 
-| Tab | Shows |
+| Tab | What it does |
 | --- | --- |
-| Lockouts | Saves of everyone with the add-on; aligned resets can become an event |
-| Events | Create events, sign up as Tank/Healer/DPS, organizer accepts, declines or sets standby |
-| Guild | Roster with add-on status, level, role, attunement, zone, saves; sort, filter, invite |
-| Group | Your party or raid with the same details, so nobody has to be asked one by one |
-| Raid | Raid manager: plan the 8 raid groups (auto-fill by role, apply to the game), loot rules, auto-reply to whispers, templates |
-| Professions | Professions and skill levels of everyone running the add-on |
-| Info | Add-on status, commands and the download link |
+| **Lockouts** | Raid and dungeon saves of everyone with the add-on, with reset times. Aligned resets can be turned into an event. Filter: all, raids, dungeons. |
+| **Events** | Create events, sign up as Tank, Healer or DPS. The organizer accepts, declines or sets standby, invites accepted players and can post the roster to guild or group chat. Shows roster warnings. A popup and a green "(n new)" counter on the tab announce events created by others. |
+| **Guild** | Whole guild roster with add-on status, level, role, item level, attunement, zone and saves. Sort by clicking a column. Filter by class, level 60 only, attunement, role and **Saved to** a raid. Invite from here. |
+| **Group** | Your current party or raid in the same detail, including item level (inspected for players without the add-on) and whether each player is saved (SAVED) or free for a chosen raid. |
+| **Raid** | Raid manager, see below. |
+| **Professions** | Professions and skill levels of everyone with the add-on, filterable by profession. Green means maxed. |
+| **Info** | Add-on status, commands, the download link, diagnostics and a data reset button. |
 
-Event extras: roster warnings (missing tank/healer, not attuned, below level 60),
-post the roster to guild or group chat, reminders 30 and 5 minutes before the start,
-attendance tracking for organizers.
+Raids known by the **Saved to** filters: Onyxia's Lair, Hyjal Summit, Barrow Deeps, plus any
+other raid that shows up in a member's saves.
+
+## Raid manager
+
+- **Group planner**: 8 groups of 5. Click a player, then another slot, to swap or move.
+  *Auto-fill* puts tanks in group 1, spreads healers and fills the rest with damage.
+  *Apply groups* moves players in the game (raid leader or assist needed). *Reset layout*
+  takes over the groups as they are now. Orange slots are not in their planned group yet.
+- **Loot rules**: MS>OS, Soft reserve, Hard reserve, Loot council. *Send loot rules* posts
+  them to raid or party chat; as leader it also sets master looter or group loot.
+- **Raid size and roles**: Auto, 10, 20, 25 or 40, and how many tanks and healers you want
+  per 5 players (left click +0.5, right click -0.5). The sidebar shows what is still needed.
+- **Auto-response**: while *Raid manager* is ON and you are grouped, the add-on answers
+  whispers such as "inv", "raid" or "spot" once per player every 15 minutes. Text is yours,
+  with the placeholders `%wanted%`, `%loot_rules%`, `%size%` and `%current%`.
+- **Templates**: save the group layout, loot rules, size and reply text under a name and
+  load it again later, even before the raid has formed.
+
+## Event extras
+
+- Roster warnings: missing tank or healer, players not attuned, players below level 60.
+- Reminders as a chat line, popup and sound 30 and 5 minutes before the start.
+- Attendance for organizers, recorded 10 minutes after the start when you are in a group.
+- Attunement checks for Onyxia (others shown as "soon").
 
 ## Commands
 
 | Command | Does |
 | --- | --- |
 | `/glk` | Open or close the window |
-| `/glk role tank\|healer\|dps` | Set your role (also possible with the buttons in the window) |
-| `/glk minimap` | Show or hide the minimap button |
-| `/glk remind` | Turn event reminders on or off |
+| `/glk role tank\|healer\|dps` | Set your role (also the buttons in the window) |
+| `/glk minimap` | Show or hide the minimap button (drag it to move) |
+| `/glk remind` | Turn event reminders and new-event popups on or off |
 | `/glk attendance` | Print attendance of players on your events |
 | `/glk share` | Show the download link to give to guildmates |
 | `/glk reset` | Clear cached data of other players and ask for it again |
@@ -54,4 +80,6 @@ attendance tracking for organizers.
 
 1. Bump the version in `Core.lua` (`GL.VERSION`) and in `GuildLockouts.toc`.
 2. Commit, then `git tag vX.Y.Z` and `git push origin main vX.Y.Z`.
-3. GitHub Actions builds the zip and publishes the release.
+3. GitHub Actions builds `GuildLockouts-vX.Y.Z.zip` and publishes the release.
+
+The share link shown in the add-on is fixed in `Extras.lua` (`GL.SHARE_URL`).
