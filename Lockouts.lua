@@ -212,6 +212,9 @@ function GL.RefreshSelf()
         if isAttuned(a) then attuned[#attuned + 1] = a.id end
     end
 
+    local gsNow = GL.GearScore and GL.GearScore("player")
+    if not gsNow and GL.members[GL.me] then gsNow = GL.members[GL.me].gs end
+
     local okP, profsNow = pcall(readProfessions)
     if not okP then profsNow = {} end
 
@@ -219,6 +222,7 @@ function GL.RefreshSelf()
         class = class or "WARRIOR",
         role = GL.MyRole(),
         ilvl = ilvl,
+        gs = gsNow or 0,
         level = UnitLevel("player") or 0,
         attune = table.concat(attuned, ","),
         profs = profsNow,
@@ -239,7 +243,7 @@ function GL.BroadcastSelf(channel)
         if g then targets[2] = g end
     end
     for _, ch in ipairs(targets) do
-        GL.Send(table.concat({ "S", GL.VERSION, m.class, m.role, m.ilvl, #m.lockouts, m.level or 0, m.attune or "", GL.ProfsString(m.profs) }, "|"), ch)
+        GL.Send(table.concat({ "S", GL.VERSION, m.class, m.role, m.ilvl, #m.lockouts, m.level or 0, m.attune or "", GL.ProfsString(m.profs), m.gs or 0 }, "|"), ch)
         for _, l in ipairs(m.lockouts) do
             GL.Send(table.concat({
                 "L", l.name, l.resetAt, l.diff, l.isRaid and 1 or 0, l.max, l.prog, l.id,
@@ -261,6 +265,7 @@ GL.handlers.S = function(sender, t)
     m.level = tonumber(t[7])   -- nil if the sender runs an older version
     m.attune = t[8]            -- nil if the sender runs an older version
     m.profs = t[9] and GL.ParseProfs(t[9]) or nil -- nil if the sender runs an older version
+    m.gs = tonumber(t[10])     -- nil if the sender runs an older version
     m.lockouts = {}
     m.seen = time()
 end

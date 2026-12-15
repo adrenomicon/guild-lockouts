@@ -70,6 +70,12 @@ function GL.GetGroupInfo()
             elseif GL.inspected[key] and GL.inspected[key].ilvl then
                 ilvl, approx = GL.inspected[key].ilvl, true
             end
+            local gs, gsApprox
+            if m and (m.gs or 0) > 0 then
+                gs = m.gs
+            elseif GL.inspected[key] and GL.inspected[key].gs then
+                gs, gsApprox = GL.inspected[key].gs, true
+            end
 
             list[#list + 1] = {
                 unit = unit,
@@ -80,6 +86,8 @@ function GL.GetGroupInfo()
                 role = role,
                 ilvl = ilvl,
                 approx = approx,
+                gs = gs,
+                gsApprox = gsApprox,
                 m = m, -- nil when they don't run the add-on
             }
         end
@@ -103,6 +111,56 @@ local function linkIlvl(link)
     end
     local _, _, _, lvl = itemInfo(link)
     return lvl
+end
+
+-- Gear score (same formula as the common GearScore add-ons): per item from item level,
+-- quality and slot; the sum over all equipped items.
+local GS_SLOT = {
+    INVTYPE_RELIC = 0.3164, INVTYPE_TRINKET = 1.25, INVTYPE_2HWEAPON = 2, INVTYPE_WEAPONMAINHAND = 1,
+    INVTYPE_WEAPONOFFHAND = 1, INVTYPE_RANGED = 0.3164, INVTYPE_THROWN = 0.3164, INVTYPE_RANGEDRIGHT = 0.3164,
+    INVTYPE_SHIELD = 1, INVTYPE_WEAPON = 1, INVTYPE_HOLDABLE = 1, INVTYPE_HEAD = 1, INVTYPE_NECK = 0.5625,
+    INVTYPE_SHOULDER = 0.75, INVTYPE_CHEST = 1, INVTYPE_ROBE = 1, INVTYPE_WAIST = 0.75, INVTYPE_LEGS = 1,
+    INVTYPE_FEET = 0.75, INVTYPE_WRIST = 0.5625, INVTYPE_HAND = 0.75, INVTYPE_CLOAK = 0.5625,
+}
+local GS_A = { [4] = { 91.45, 0.65 }, [3] = { 81.375, 0.8125 }, [2] = { 73, 1 } } -- item level > 120
+local GS_B = { [4] = { 26, 1.2 }, [3] = { 0.75, 1.8 }, [2] = { 8, 2 }, [1] = { 0, 2.25 } }
+local GS_HUNTER_WEAPON = { INVTYPE_2HWEAPON = true, INVTYPE_WEAPONMAINHAND = true,
+    INVTYPE_WEAPONOFFHAND = true, INVTYPE_WEAPON = true }
+local GS_RANGED = { INVTYPE_RANGED = true, INVTYPE_RANGEDRIGHT = true }
+
+-- nil when the item's data isn't loaded yet.
+local function itemGS(link, class)
+    local _, _, quality, _, _, _, _, _, equipLoc = itemInfo(link)
+    local lvl = linkIlvl(link)
+    if not quality or not lvl then return nil end
+    local mod = GS_SLOT[equipLoc]
+    if not mod then return 0 end
+    local scale = 1
+    if quality == 5 then scale, quality = 1.3, 4
+    elseif quality <= 1 then scale, quality = 0.005, 2
+    elseif quality > 5 then quality = 3 end
+    local f = (lvl > 120 and GS_A or GS_B)[quality]
+    local gs = math.floor(((lvl - f[1]) / f[2]) * mod * 1.8618 * scale)
+    if class == "HUNTER" then
+        if GS_RANGED[equipLoc] then gs = math.floor(gs * 5.3224)
+        elseif GS_HUNTER_WEAPON[equipLoc] then gs = math.floor(gs * 0.3164) end
+    end
+    return math.max(0, gs)
+end
+
+function GL.GearScore(unit)
+    local _, class = UnitClass(unit)
+    local total, count = 0, 0
+    for _, slot in ipairs(SLOTS) do
+        local link = GetInventoryItemLink(unit, slot)
+        if link then
+            local g = itemGS(link, class)
+            if not g then return nil end
+            total, count = total + g, count + 1
+        end
+    end
+    if count == 0 then return nil end
+    return total
 end
 
 -- Average item level of the inspected unit, or nil if item data isn't loaded yet.
@@ -134,7 +192,7 @@ local function nextToInspect()
             if key then
                 local m = liveMember(key)
                 local c = GL.inspected[key]
-                local haveIlvl = m and (m.ilvl or 0) > 0
+                local haveIlvl = m and (m.ilvl or 0) > 0 and (m.gs or 0) > 0
                 local fresh = c and (now - c.at) < INSPECT_TTL
                 if not haveIlvl and not fresh
                     and UnitIsConnected(unit) and UnitIsPlayer(unit)
@@ -147,12 +205,12 @@ local function nextToInspect()
     end
 end
 
-local function finish(ilvl)
+local function finish(ilvl, gs)
     if not current then return end
     local c = GL.inspected[current.key] or { tries = 0 }
     c.tries = (c.tries or 0) + 1
     if ilvl then
-        c.ilvl, c.at = ilvl, time()
+        c.ilvl, c.gs, c.at = ilvl, gs, time()
     elseif c.tries >= 3 then
         c.at = time() -- stop retrying for a while
     else
@@ -166,7 +224,7 @@ end
 
 function GL.OnInspectReady(guid)
     if not current or current.guid ~= guid then return end
-    finish(computeIlvl(current.unit))
+    finish(computeIlvl(current.unit), GL.GearScore(current.unit))
 end
 
 local function tick()

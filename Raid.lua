@@ -12,7 +12,17 @@ local DEFAULTS = {
     size = "Auto",
     tanks5 = 0.5, heal5 = 1, -- wanted tanks / healers per 5 players, set by the user
     reply = "Need %wanted%. Loot: %loot_rules%",
+    closedReply = "Sorry, %class% spots are filled right now.",
+    declineReply = "Sorry, no spot for you this time. Thanks for asking!",
 }
+
+GL.RAID_CLASSES = { "DRUID", "HUNTER", "MAGE", "PALADIN", "PRIEST", "ROGUE", "SHAMAN", "WARLOCK", "WARRIOR" }
+GL.RAID_ROLES = { "TANK", "HEALER", "DPS" }
+local ROLE_NAME = { TANK = "Tank", HEALER = "Healer", DPS = "DPS" }
+
+function GL.ClassName(file)
+    return (LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[file]) or (file:sub(1, 1) .. file:sub(2):lower())
+end
 
 function GL.RaidDB()
     local db = GL.db
@@ -23,6 +33,8 @@ function GL.RaidDB()
     end
     r.plan = r.plan or {}        -- [slot 1..40] = player key
     r.templates = r.templates or {}
+    r.closed = r.closed or {}           -- [CLASS] = true: spots for that class are filled
+    r.closedRoles = r.closedRoles or {} -- [TANK|HEALER|DPS] = true
     return r
 end
 
@@ -41,7 +53,7 @@ function GL.RaidMembers()
             sub = s or 1
         end
         local m = { key = g.key, unit = g.unit, index = idx, subgroup = sub,
-            class = g.class, role = g.role or "DPS", online = g.online, ilvl = g.ilvl }
+            class = g.class, role = g.role or "DPS", online = g.online, ilvl = g.ilvl, gs = g.gs, gsApprox = g.gsApprox }
         out[#out + 1] = m
         byKey[m.key] = m
     end
@@ -305,7 +317,20 @@ function GL.RaidWanted()
     return table.concat(parts, ", ")
 end
 
-function GL.RaidReplyText()
+-- "Hunter, Mage, Tank" of everything switched off.
+function GL.RaidClosedText()
+    local r = GL.RaidDB()
+    local parts = {}
+    for _, c in ipairs(GL.RAID_CLASSES) do
+        if r.closed[c] then parts[#parts + 1] = GL.ClassName(c) end
+    end
+    for _, role in ipairs(GL.RAID_ROLES) do
+        if r.closedRoles[role] then parts[#parts + 1] = ROLE_NAME[role] end
+    end
+    return #parts > 0 and table.concat(parts, ", ") or "none"
+end
+
+local function fillVars(text, extra)
     local r = GL.RaidDB()
     local ms = GL.RaidMembers()
     local vars = {
@@ -313,11 +338,60 @@ function GL.RaidReplyText()
         loot_rules = GL.RaidLootText(),
         size = tostring(targetSize(r, #ms)),
         current = tostring(#ms),
+        closed = GL.RaidClosedText(),
     }
-    return (r.reply:gsub("%%(%w+)%%", function(k) return vars[k] end))
+    for k, v in pairs(extra or {}) do vars[k] = v end
+    return (text:gsub("%%(%w+)%%", function(k) return vars[k] end))
+end
+
+function GL.RaidReplyText()
+    return fillVars(GL.RaidDB().reply)
 end
 
 local KEYWORDS = { "inv", "invite", "raid", "spot", "slot", "lfm", "room", "sr" }
+
+-- Words that tell us which class or role the person is asking for.
+local CLASS_WORDS = {
+    druid = "DRUID", hunter = "HUNTER", hunt = "HUNTER", mage = "MAGE", paladin = "PALADIN", pally = "PALADIN",
+    pala = "PALADIN", priest = "PRIEST", rogue = "ROGUE", shaman = "SHAMAN", sham = "SHAMAN",
+    warlock = "WARLOCK", lock = "WARLOCK", warrior = "WARRIOR", warr = "WARRIOR",
+}
+local ROLE_WORDS = { tank = "TANK", healer = "HEALER", heal = "HEALER", healing = "HEALER", dps = "DPS" }
+
+local function words(text)
+    local t = {}
+    for w in (" " .. text:lower():gsub("[^%a%d ]", " ") .. " "):gmatch("%S+") do t[#t + 1] = w end
+    return t
+end
+
+-- Class of whoever whispered: from the game (GUID), else the add-on's data, else the guild roster.
+local function senderClass(sender, guid)
+    if guid and guid ~= "" and GetPlayerInfoByGUID then
+        local _, file = GetPlayerInfoByGUID(guid)
+        if file then return file end
+    end
+    local m = GL.members[GL.Key(sender)]
+    if m and m.class then return m.class end
+    local short = GL.Short(sender)
+    for i = 1, (GetNumGuildMembers() or 0) do
+        local name, _, _, _, _, _, _, _, _, _, file = GetGuildRosterInfo(i)
+        if name and GL.Short(name) == short then return file end
+    end
+end
+
+local function requestedRole(text, sender)
+    for _, w in ipairs(words(text)) do
+        if ROLE_WORDS[w] then return ROLE_WORDS[w] end
+    end
+    local m = GL.members[GL.Key(sender)]
+    return m and m.role or nil
+end
+
+local function requestedClassWord(text)
+    for _, w in ipairs(words(text)) do
+        if CLASS_WORDS[w] then return CLASS_WORDS[w] end
+    end
+end
 local replied = {}
 
 local function looksLikeRequest(text)
@@ -328,18 +402,166 @@ local function looksLikeRequest(text)
     return false
 end
 
+---------------------------------------------------------------------------
+-- Whisper inbox: who asked for a spot, with Invite / Decline
+---------------------------------------------------------------------------
+
+local WHISPER_TTL = 12 * 3600
+local WHISPER_MAX = 60
+
+local function cleanText(text)
+    text = text:gsub("|H.-|h(.-)|h", "%1")
+    text = text:gsub("|c%x%x%x%x%x%x%x%x", "")
+    text = text:gsub("|r", "")
+    text = text:gsub("|", "/")
+    return strtrim(text):sub(1, 200)
+end
+
+local function pruneWhispers()
+    local list = GL.db.whispers
+    local now, n, oldest = time(), 0, nil
+    for key, w in pairs(list) do
+        if now - (w.at or 0) > WHISPER_TTL then list[key] = nil
+        else n = n + 1 end
+    end
+    while n > WHISPER_MAX do
+        oldest = nil
+        for key, w in pairs(list) do
+            if not oldest or w.at < list[oldest].at then oldest = key end
+        end
+        list[oldest] = nil
+        n = n - 1
+    end
+end
+
+function GL.RecordWhisper(sender, text, guid, isRequest)
+    local db = GL.db
+    db.whispers = db.whispers or {}
+    local key = GL.Key(sender)
+    local w = db.whispers[key]
+    if not w then
+        w = { key = key, n = 0 }
+        db.whispers[key] = w
+    end
+    w.sender = sender
+    w.class = senderClass(sender, guid) or requestedClassWord(text) or w.class
+    w.text = cleanText(text)
+    w.at = time()
+    w.n = (w.n or 0) + 1
+    if isRequest then
+        w.request = true
+        w.status = nil -- asking again: needs a decision again
+    end
+    pruneWhispers()
+    if GL.UpdateBadges then GL.UpdateBadges() end
+    GL.RequestRefresh()
+    return w
+end
+
+function GL.WhisperList()
+    local out = {}
+    if not GL.db.whispers then return out end
+    pruneWhispers()
+    for _, w in pairs(GL.db.whispers) do out[#out + 1] = w end
+    table.sort(out, function(a, b) return a.at > b.at end)
+    return out
+end
+
+function GL.PendingWhispers()
+    local n = 0
+    for _, w in pairs(GL.db and GL.db.whispers or {}) do
+        if w.request and not w.status and time() - (w.at or 0) <= WHISPER_TTL then n = n + 1 end
+    end
+    return n
+end
+
+function GL.WhisperInvite(w, auto)
+    local invite = (C_PartyInfo and C_PartyInfo.InviteUnit) or InviteUnit
+    if IsInGroup() and not UnitIsGroupLeader("player") and not (IsInRaid() and UnitIsGroupAssistant("player")) then
+        GL.Print("Only the group leader (or a raid assistant) can invite players.")
+        return
+    end
+    -- A full party has to become a raid before the 6th player can join.
+    if IsInGroup() and not IsInRaid() and (GetNumGroupMembers() or 0) >= 5 and UnitIsGroupLeader("player") then
+        local convert = (C_PartyInfo and C_PartyInfo.ConvertToRaid) or ConvertToRaid
+        if convert then
+            convert()
+            GL.Print("Party converted to a raid.")
+            C_Timer.After(1.2, function() invite(w.sender) end)
+            w.status, w.auto = "invited", auto
+            GL.RequestRefresh()
+            return
+        end
+    end
+    invite(w.sender)
+    w.status, w.auto = "invited", auto
+    GL.Print((auto and "Auto-invited " or "Invited ") .. GL.Short(w.sender) .. ".")
+    GL.UpdateBadges()
+    GL.RequestRefresh()
+end
+
+function GL.WhisperDecline(w, auto)
+    local reply = GL.RaidDB().declineReply
+    if reply and strtrim(reply) ~= "" then
+        SendChatMessage(reply:sub(1, 250), "WHISPER", nil, w.sender)
+    end
+    w.status, w.auto = "declined", auto
+    GL.UpdateBadges()
+    GL.RequestRefresh()
+end
+
+function GL.WhisperRemove(w)
+    GL.db.whispers[w.key] = nil
+    GL.UpdateBadges()
+    GL.RequestRefresh()
+end
+
+function GL.WhisperClear()
+    wipe(GL.db.whispers or {})
+    GL.UpdateBadges()
+    GL.RequestRefresh()
+end
+
 local f = CreateFrame("Frame")
 f:RegisterEvent("CHAT_MSG_WHISPER")
-f:SetScript("OnEvent", function(_, _, text, sender)
-    if not GL.db or not GL.me then return end
-    local r = GL.db.raid
-    if not r or not r.on or not IsInGroup() then return end
-    if not sender or GL.IsMe(sender) then return end
-    if not looksLikeRequest(text or "") then return end
+f:SetScript("OnEvent", function(_, _, text, sender, _, _, _, _, _, _, _, _, _, guid)
+    if not GL.db or not GL.me or not sender or GL.IsMe(sender) then return end
+    text = text or ""
+    local isRequest = looksLikeRequest(text)
+    local w = GL.RecordWhisper(sender, text, guid, isRequest)
+
+    local r = GL.RaidDB()
+    -- Players on your personal lists are handled automatically (Raid manager ON).
+    local p = GL.PlayerGet and GL.PlayerGet(GL.Key(sender))
+    if p and p.list and r.on and isRequest then
+        local t = time()
+        if not replied[sender] or t - replied[sender] >= 900 then
+            replied[sender] = t
+            if p.list == "decline" then
+                GL.WhisperDecline(w, true)
+            elseif (GetNumGroupMembers() or 0) < 40 then
+                GL.WhisperInvite(w, true)
+            end
+        end
+        return
+    end
+
+    if not isRequest or not r.on or not IsInGroup() then return end
     local now = time()
     if replied[sender] and now - replied[sender] < 900 then return end
     replied[sender] = now
-    local msg = GL.RaidReplyText()
+    -- Spot filled? Check what class / role they are asking as.
+    local class = senderClass(sender, guid) or requestedClassWord(text)
+    local role = requestedRole(text, sender)
+    local filled
+    if class and r.closed and r.closed[class] then filled = GL.ClassName(class)
+    elseif role and r.closedRoles and r.closedRoles[role] then filled = ROLE_NAME[role] end
+    local msg
+    if filled then
+        msg = fillVars(r.closedReply or DEFAULTS.closedReply, { class = filled })
+    else
+        msg = GL.RaidReplyText()
+    end
     if msg and msg ~= "" then SendChatMessage(msg:sub(1, 250), "WHISPER", nil, sender) end
 end)
 
@@ -365,6 +587,7 @@ function GL.RaidSaveTemplate(name)
         plan = copy(r.plan), size = r.size, reply = r.reply,
         msos = r.msos, sr = r.sr, hr = r.hr, lc = r.lc,
         tanks5 = r.tanks5, heal5 = r.heal5,
+        closed = copy(r.closed), closedRoles = copy(r.closedRoles), closedReply = r.closedReply,
     }
     GL.Print(("Template \"%s\" saved."):format(name))
     return true
@@ -378,6 +601,8 @@ function GL.RaidLoadTemplate(name)
     r.size, r.reply = t.size or "Auto", t.reply or DEFAULTS.reply
     r.msos, r.sr, r.hr, r.lc = t.msos, t.sr, t.hr, t.lc
     r.tanks5, r.heal5 = t.tanks5 or r.tanks5, t.heal5 or r.heal5
+    r.closed, r.closedRoles = copy(t.closed or {}), copy(t.closedRoles or {})
+    r.closedReply = t.closedReply or r.closedReply
     r.fromTemplate = true
     GL.RaidSyncPlan()
     GL.Print(("Template \"%s\" loaded. Players not in your group are greyed; press Apply groups when ready."):format(name))

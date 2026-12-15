@@ -34,6 +34,8 @@ button (bottom bar) and the **Info** tab show the download link to copy or post 
 | **Guild** | Whole guild roster with add-on status, level, role, item level, attunement, zone and saves. Sort by clicking a column. Filter by class, level 60 only, attunement, role and **Saved to** a raid. Invite from here. |
 | **Group** | Your current party or raid in the same detail, including item level (inspected for players without the add-on) and whether each player is saved (SAVED) or free for a chosen raid. |
 | **Raid** | Raid manager, see below. |
+| **Whispers** | Inbox of players who whispered you for a spot ("inv", "raid", "spot"...), newest first, with their class, gear score if known and the message. **Invite** (turns a full party into a raid first) or **Decline** (sends your decline reply) right next to each line. The tab shows a green count of unanswered requests. |
+| **Players** | Your private player book (stored only on your computer): people you grouped with are noted automatically (class, level, where, when). Rate them 0-3 stars, and put players on an **auto-invite** or **auto-decline** list, or add a name by hand. While Raid manager is ON, whispers asking for a spot from listed players are invited or declined for you, and group invites from auto-decline players are declined. **Export / Share** copies the two lists as text or sends them to the guild or group; **Import** pastes one in. Receivers get a question first and only entries they don't have yet are added. Ratings are never shared. |
 | **Professions** | Professions and skill levels of everyone with the add-on, filterable by profession. Green means maxed. |
 | **Info** | Add-on status, commands, the download link, diagnostics and a data reset button. |
 
@@ -52,7 +54,10 @@ other raid that shows up in a member's saves.
   per 5 players (left click +0.5, right click -0.5). The sidebar shows what is still needed.
 - **Auto-response**: while *Raid manager* is ON and you are grouped, the add-on answers
   whispers such as "inv", "raid" or "spot" once per player every 15 minutes. Text is yours,
-  with the placeholders `%wanted%`, `%loot_rules%`, `%size%` and `%current%`.
+  with the placeholders `%wanted%`, `%loot_rules%`, `%size%`, `%current%` and `%closed%`.
+- **Open spots**: switch a class (Hunter, Mage, ...) or a role (Tank, Healer, DPS) to "filled".
+  Players asking as that class or role get your *Filled reply* (e.g. "Sorry, %class% spots are
+  filled right now.") instead. The class is read from the game, so "inv" is enough.
 - **Templates**: save the group layout, loot rules, size and reply text under a name and
   load it again later, even before the raid has formed.
 

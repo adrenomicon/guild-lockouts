@@ -1,0 +1,279 @@
+local ADDON, GL = ...
+
+-- Personal player book: ratings and auto-invite / auto-decline lists.
+-- Stored only on this computer (never shared). Recent allies are noted automatically
+-- when you group with someone.
+--   db.players[key] = { key, class, level, where, at, rating = 0..3, list = nil|"invite"|"decline" }
+
+local RECENT_DAYS, RECENT_MAX = 7, 150
+
+function GL.PlayerDB()
+    GL.db.players = GL.db.players or {}
+    return GL.db.players
+end
+
+function GL.PlayerGet(key)
+    return GL.db and GL.db.players and GL.db.players[key]
+end
+
+local function prune()
+    local db = GL.PlayerDB()
+    local now, recent = time(), {}
+    for key, p in pairs(db) do
+        if (p.rating or 0) == 0 and not p.list then
+            if p.at and now - p.at > RECENT_DAYS * 86400 then db[key] = nil
+            else recent[#recent + 1] = key end
+        end
+    end
+    if #recent > RECENT_MAX then
+        table.sort(recent, function(a, b) return (db[a].at or 0) > (db[b].at or 0) end)
+        for i = RECENT_MAX + 1, #recent do db[recent[i]] = nil end
+    end
+end
+
+-- Note everyone in the current group as a recent ally.
+function GL.RecordAllies()
+    if not GL.db or not GL.me or not IsInGroup() then return end
+    local db = GL.PlayerDB()
+    local now = time()
+    local where = GetInstanceInfo and select(1, GetInstanceInfo())
+    local _, itype = IsInInstance()
+    if not where or itype == "none" then
+        where = (GetRealZoneText and GetRealZoneText()) or GetZoneText() or "?"
+    end
+    for _, unit in ipairs(GL.GroupUnits()) do
+        if not UnitIsUnit(unit, "player") and UnitIsPlayer(unit) then
+            local key = GL.UnitKey(unit)
+            if key then
+                local p = db[key] or { key = key }
+                db[key] = p
+                local _, class = UnitClass(unit)
+                p.class = class or p.class
+                p.level = UnitLevel(unit) or p.level
+                p.at, p.where = now, where
+            end
+        end
+    end
+    prune()
+    GL.RequestRefresh()
+end
+
+function GL.PlayerCycleRating(key)
+    local p = GL.PlayerGet(key)
+    if p then p.rating = ((p.rating or 0) + 1) % 4 end
+    GL.RequestRefresh()
+end
+
+local NEXT_LIST = { [false] = "invite", invite = "decline", decline = false }
+function GL.PlayerCycleList(key)
+    local p = GL.PlayerGet(key)
+    if not p then return end
+    local nxt = NEXT_LIST[p.list or false]
+    p.list = nxt or nil
+    GL.RequestRefresh()
+end
+
+-- Add by name (not necessarily someone you grouped with).
+function GL.PlayerAdd(name, list)
+    name = strtrim(name or "")
+    if name == "" then
+        GL.Print("Type a player name first.")
+        return false
+    end
+    local first = name:match("^[^-]+")
+    local rest = name:sub(#first + 1)
+    name = first:sub(1, 1):upper() .. first:sub(2):lower() .. rest
+    local key = GL.Key(name)
+    local db = GL.PlayerDB()
+    local p = db[key] or { key = key }
+    db[key] = p
+    p.list = list
+    GL.Print(("%s added to the %s list."):format(GL.Short(key), list == "invite" and "auto-invite" or "auto-decline"))
+    GL.RequestRefresh()
+    return true
+end
+
+function GL.PlayerRemove(key)
+    GL.PlayerDB()[key] = nil
+    GL.RequestRefresh()
+end
+
+-- Group changes: remember who we played with.
+local f = CreateFrame("Frame")
+f:RegisterEvent("GROUP_ROSTER_UPDATE")
+f:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+f:RegisterEvent("PARTY_INVITE_REQUEST")
+f:SetScript("OnEvent", function(_, event, inviter)
+    if not GL.db or not GL.me then return end
+    if event == "PARTY_INVITE_REQUEST" then
+        -- Auto-decline invites from people on the decline list (only while Raid manager is ON).
+        local p = inviter and GL.PlayerGet(GL.Key(inviter))
+        if p and p.list == "decline" and GL.RaidDB().on then
+            if DeclineGroup then DeclineGroup() end
+            if StaticPopup_Hide then StaticPopup_Hide("PARTY_INVITE") end
+            GL.Print("Declined a group invite from " .. GL.Short(inviter) .. " (auto-decline list).")
+        end
+        return
+    end
+    GL.Debounce("allies", 3, GL.RecordAllies)
+end)
+
+---------------------------------------------------------------------------
+-- Export / import / share of the auto-invite and auto-decline lists
+-- (only the lists; ratings stay private). Text format:
+--   GLP1:I:Name-Realm,D:Other-Realm,...
+---------------------------------------------------------------------------
+
+local PREFIX_TAG = "GLP1:"
+local MAX_ENTRIES = 500
+
+local function listEntries()
+    local out = {}
+    for key, p in pairs(GL.PlayerDB()) do
+        if p.list == "invite" then out[#out + 1] = "I:" .. key
+        elseif p.list == "decline" then out[#out + 1] = "D:" .. key end
+    end
+    table.sort(out)
+    return out
+end
+
+function GL.PlayerExport()
+    local e = listEntries()
+    local nI, nD = 0, 0
+    for _, v in ipairs(e) do
+        if v:sub(1, 1) == "I" then nI = nI + 1 else nD = nD + 1 end
+    end
+    return PREFIX_TAG .. table.concat(e, ","), nI, nD
+end
+
+-- text -> list of { type = "I"|"D", key } or nil, error
+local function parse(text)
+    text = (text or ""):gsub("%s", "")
+    if text:sub(1, #PREFIX_TAG) ~= PREFIX_TAG then
+        return nil, "That is not a Guild Lockouts list (it should start with GLP1:)."
+    end
+    local out = {}
+    for item in text:sub(#PREFIX_TAG + 1):gmatch("[^,]+") do
+        local kind, key = item:match("^([ID]):(.+)$")
+        if kind and #key <= 40 and not key:find("[%c|:]") then
+            out[#out + 1] = { type = kind, key = key }
+            if #out >= MAX_ENTRIES then break end
+        end
+    end
+    if #out == 0 then return nil, "The list is empty." end
+    return out
+end
+
+-- Adds entries that have no list yet; yours are never overwritten.
+local function merge(entries)
+    local db = GL.PlayerDB()
+    local added, same, conflict = 0, 0, 0
+    for _, e in ipairs(entries) do
+        local list = e.type == "I" and "invite" or "decline"
+        local p = db[e.key]
+        if not p then
+            db[e.key] = { key = e.key, list = list }
+            added = added + 1
+        elseif not p.list then
+            p.list = list
+            added = added + 1
+        elseif p.list == list then
+            same = same + 1
+        else
+            conflict = conflict + 1
+        end
+    end
+    GL.RequestRefresh()
+    return added, same, conflict
+end
+
+function GL.PlayerImport(text)
+    local entries, err = parse(text)
+    if not entries then
+        GL.Print(err)
+        return false
+    end
+    local added, same, conflict = merge(entries)
+    GL.Print(("List imported: %d added, %d already there, %d kept as you had them (different list)."):format(added, same, conflict))
+    return true
+end
+
+-- Send the lists to guildmates / the group who run the add-on; they must confirm.
+function GL.PlayerShare(channel)
+    if channel == "GUILD" and not IsInGuild() then
+        GL.Print("You are not in a guild.")
+        return
+    end
+    if not channel then
+        GL.Print("You are not in a group.")
+        return
+    end
+    local e = listEntries()
+    if #e == 0 then
+        GL.Print("Your lists are empty, nothing to send.")
+        return
+    end
+    local chunks, cur = {}, ""
+    for _, v in ipairs(e) do
+        if #cur > 0 and #cur + #v + 1 > 170 then
+            chunks[#chunks + 1] = cur
+            cur = ""
+        end
+        cur = (cur == "") and v or (cur .. "," .. v)
+    end
+    if cur ~= "" then chunks[#chunks + 1] = cur end
+    local id = tostring(math.random(100000, 999999))
+    for i, c in ipairs(chunks) do
+        GL.Send(("PL|%s|%d|%d|%s"):format(id, i, #chunks, c), channel)
+    end
+    GL.Print(("Sent %d players to %s. They have to accept it first."):format(#e,
+        channel == "GUILD" and "the guild" or "your group"))
+end
+
+local incoming = {} -- [sender .. id] = { total, got, parts, at }
+
+StaticPopupDialogs["GUILDLOCKOUTS_LISTSHARE"] = {
+    text = "%s",
+    button1 = ACCEPT or "Accept",
+    button2 = DECLINE or "Decline",
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    OnAccept = function()
+        local pend = GL.pendingShare
+        GL.pendingShare = nil
+        if pend then
+            local added, same, conflict = merge(pend.entries)
+            GL.Print(("List from %s: %d added, %d already there, %d kept as you had them."):format(
+                GL.Short(pend.sender), added, same, conflict))
+        end
+    end,
+    OnCancel = function() GL.pendingShare = nil end,
+}
+
+-- PL|id|seq|total|entries
+GL.handlers.PL = function(sender, t, channel)
+    local id, seq, total, payload = t[2], tonumber(t[3]), tonumber(t[4]), t[5]
+    if not id or not seq or not total or not payload or total < 1 or total > 60 or seq < 1 or seq > total then return end
+    if channel ~= "GUILD" and channel ~= "PARTY" and channel ~= "RAID" and channel ~= "INSTANCE_CHAT" and channel ~= "WHISPER" then return end
+    local slot = incoming[sender .. id]
+    if not slot then
+        slot = { total = total, got = 0, parts = {} }
+        incoming[sender .. id] = slot
+    end
+    if not slot.parts[seq] then
+        slot.parts[seq] = payload
+        slot.got = slot.got + 1
+    end
+    if slot.got < slot.total then return end
+    incoming[sender .. id] = nil
+    if GL.pendingShare then return end -- one question at a time
+    local entries = parse(PREFIX_TAG .. table.concat(slot.parts, ","))
+    if not entries then return end
+    local nI, nD = 0, 0
+    for _, e in ipairs(entries) do
+        if e.type == "I" then nI = nI + 1 else nD = nD + 1 end
+    end
+    GL.pendingShare = { sender = sender, entries = entries }
+    StaticPopup_Show("GUILDLOCKOUTS_LISTSHARE", ("%s wants to share their auto-invite / auto-decline list with you: %d auto-invite, %d auto-decline.\n\nAdd these players to your lists? (Entries you already have are kept.)"):format(GL.Short(sender), nI, nD))
+end
