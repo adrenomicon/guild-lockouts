@@ -23,6 +23,41 @@ function GL.PlayerGet(key)
     end
 end
 
+-- Class of any player by name, from everything we know: add-on data, the player book, a whisper,
+-- the guild roster, the current group. Remembered for a minute (the roster scan is not free).
+local classCache = {}
+function GL.ClassOf(name)
+    if not name or name == "" or not GL.db then return nil end
+    local short = GL.Short(name):lower()
+    local c = classCache[short]
+    if c and GetTime() - c.at < 60 then return c.class end
+    local key = GL.Key(name)
+    local class
+    local m = GL.members[key]
+    if m and m.class then class = m.class end
+    if not class then
+        local p = GL.PlayerGet(key)
+        class = p and p.class
+    end
+    if not class then
+        local w = GL.db.whispers and GL.db.whispers[key]
+        class = w and w.class
+    end
+    if not class and IsInGuild() then
+        for i = 1, (GetNumGuildMembers() or 0) do
+            local gname, _, _, _, _, _, _, _, _, _, file = GetGuildRosterInfo(i)
+            if gname and GL.Short(gname):lower() == short then class = file break end
+        end
+    end
+    if not class then
+        for _, g in ipairs(GL.GetGroupInfo()) do
+            if GL.Short(g.key):lower() == short then class = g.class break end
+        end
+    end
+    if class then classCache[short] = { class = class, at = GetTime() } end -- not "unknown": the roster may still be loading
+    return class
+end
+
 -- Class and role of a listed player: from the add-on, the last group, a whisper or the guild roster.
 function GL.PlayerInfo(p)
     local m = GL.members[p.key]
@@ -47,7 +82,7 @@ local function prune()
     local db = GL.PlayerDB()
     local now, recent = time(), {}
     for key, p in pairs(db) do
-        if (p.rating or 0) == 0 and not p.list then
+        if (p.rating or 0) == 0 and not p.list and not p.note and not (p.tags and next(p.tags)) then
             if p.at and now - p.at > RECENT_DAYS * 86400 then db[key] = nil
             else recent[#recent + 1] = key end
         end
@@ -84,6 +119,29 @@ function GL.RecordAllies()
         end
     end
     prune()
+    GL.RequestRefresh()
+end
+
+-- Tags you can put on a player (private, like the rest of the player book).
+GL.PLAYER_TAGS = { "Good tank", "Good healer", "Good damage", "Reliable", "Late", "No-show", "Ninja looter", "Rude" }
+GL.PLAYER_TAGS_BAD = { ["Late"] = true, ["No-show"] = true, ["Ninja looter"] = true, ["Rude"] = true }
+
+-- "Good tank, Late" in green / red, in the preset order.
+function GL.PlayerTagText(p)
+    local parts = {}
+    for _, tag in ipairs(GL.PLAYER_TAGS) do
+        if p.tags and p.tags[tag] then
+            parts[#parts + 1] = (GL.PLAYER_TAGS_BAD[tag] and "|cffff6060" or "|cff40ff40") .. tag .. "|r"
+        end
+    end
+    return table.concat(parts, ", ")
+end
+
+-- Click a star: that many stars. Click the star you already have: back to none.
+function GL.PlayerSetRating(key, n)
+    local p = GL.PlayerGet(key)
+    if not p then return end
+    p.rating = ((p.rating or 0) == n) and 0 or n
     GL.RequestRefresh()
 end
 

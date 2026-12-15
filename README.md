@@ -27,7 +27,7 @@ is sent to any website.
    [Releases page](https://github.com/adrenomicon/guild-lockouts/releases).
 2. Unzip it into `World of Warcraft\_forever_\Interface\AddOns\` so that the folder
    `GuildLockouts` sits directly inside `AddOns`.
-3. Start the game (or type `/reload`) and open it with `/glk` or the minimap button.
+3. Start the game (or type `/reload`) and open it with `/glk`, the minimap button, the side tab on the game's Looking For Group window, or the **Guild Lockouts** button at the bottom left of its Guild window.
 
 ## Update
 
@@ -42,12 +42,14 @@ button (bottom bar) and the **Info** tab show the download link to copy or post 
 | **Lockouts** | Raid and dungeon saves of everyone with the add-on, with reset times. Aligned resets can be turned into an event. Filter: all, raids, dungeons. |
 | **Events** | Create events, sign up as Tank, Healer or DPS. The organizer accepts, declines or sets standby, invites accepted players and can post the roster to guild or group chat. Shows roster warnings. A popup and a green "(n new)" counter on the tab announce events created by others. |
 | **Guild** | Whole guild roster with add-on status, level, role, item level, gear score, attunement, zone and saves. Click a column to sort. Filter by class, level 60 only, attunement, role and **Saved to** a raid. Invite from here. |
-| **Group** | Your current party or raid in the same detail, with item level and gear score (inspected for players without the add-on), averages, and whether each player is saved (SAVED) or free for a chosen raid. |
+| **Group** | Your current party or raid in the same detail, with item level and gear score (inspected for players without the add-on), averages, and whether each player is saved (SAVED) or free for a chosen raid. A **Ready** column checks level, gear score against your minimum, "already saved", attunement and online state for the raid picked under *Saved to*; **Post problems to group** tells the group who is not ready, and **Buff check** tells it who has no food or flask/elixir (only players close enough to be seen are checked; `/glk buffs` shows the result to you only). |
 | **Raid** | Raid manager, see below. |
-| **Whispers** | Inbox of players who whispered you for a spot ("inv", "raid", "spot"...), one line per player, newest first, with class, gear score if known and their latest message. Every further whisper from the same player is added under that line (the **+ 3** button unfolds the whole conversation) instead of creating new lines. **Locate** looks the player up with the game's /who and shows their level and zone. **Invite** (turns a full party into a raid first) or **Decline** (sends your decline reply, which you edit in the bar on top) sit right next to the line. The tab shows a green count of unanswered requests. |
-| **Players** | Your private player book, stored only on your computer. People you group with are noted automatically (class, role, level, where, when). Rate them 0 to 3 stars, put them on an **auto-invite** or **auto-decline** list, or add a name by hand. See below. |
+| **Whispers** | Inbox of players who whispered you for a spot ("inv", "raid", "spot"...), one line per player, newest first, with class, gear score if known and their latest message. Every further whisper from the same player is added under that line (the **+ 3** button unfolds the whole conversation) instead of creating new lines. **Locate** looks the player up with the game's /who and shows their level and zone. **Invite** (turns a full party into a raid first) or **Decline** (sends your decline reply, which you edit in the bar on top) sit right next to the line. The tab shows a green count of unanswered requests, and a popup with a sound announces a new request when you are not looking at this tab (click it to jump here). |
+| **Players** | Your private player book, stored only on your computer. People you group with are noted automatically (class, role, level, where, when). Rate them 0 to 3 stars, add tags (Good tank, Reliable, Late, No-show, ...) and a short note with the **Note** button, see their **Reliability** (how often they came to the events you organized, from the attendance record), put them on an **auto-invite** or **auto-decline** list, or add a name by hand. See below. |
+| **Loot** | Log of what your group members receive (uncommon and better), newest first, with the item shown as in chat. *Per player* totals the items, epics and rares each person got; the sidebar sets the lowest quality shown and clears the log. **Soft reserves** is your reserve list: type a player and an item and press *Add reserve*; names are suggested while you type, and so are item names (from the Dungeon Journal add-on's loot lists if you have it, and from your own loot log). You can also shift-click an item into the item box. **Import / Export** pastes a whole list (one "Player, Item" line each, also two spreadsheet columns) or copies yours, and **Post reserves to group** tells the group the list. When a loot window opens, the add-on says which of its items are reserved and by whom (to the group chat if you lead, else only to you), and the loot log marks each reserved drop green when a reserving player got it and red with "!" when somebody else did. |
+| **Wishlist** | Items you want, for your own character and for friends or alts: type who it is for and the item (names are suggested while you type; the Dungeon Journal add-on's loot lists show where an item drops). Items tick themselves off as "Got it" when the owner is seen looting them or, for your own character, when they appear in your bags or on your character; you can also tick them by hand. Filter: everything, my character, friends and others, still missing, got it. |
 | **Professions** | Professions and skill levels of everyone with the add-on, filterable by profession. Green means maxed. |
-| **Info** | Add-on status, commands, a short guide, the download link, diagnostics, a data reset button and the **Look** switch (flat dark style, or the game's classic panel, button and tab artwork; needs a reload). |
+| **Info** | Add-on status, commands, a short guide, the download link, diagnostics, a data reset button, **Settings backup** (copy all Raid manager settings and templates as one line of text, or paste a backup to restore or share them) and the **Look** switch (flat dark style, or the game's classic panel, button and tab artwork; needs a reload). |
 
 Raids known by the **Saved to** filters: Onyxia's Lair, Hyjal Summit, Barrow Deeps, plus any
 other raid that shows up in a member's saves.
@@ -70,6 +72,7 @@ other raid that shows up in a member's saves.
 - **Open spots**: switch a class (Hunter, Mage, ...) or a role (Tank, Healer, DPS) to "filled".
   Players asking as that class or role get your *Filled reply* (for example "Sorry, %class%
   spots are filled right now.") instead. The class is read from the game, so "inv" is enough.
+- **LFM announcer** (bottom of the tab): one message with placeholders (`%raid%`, `%wanted%`, `%loot_rules%`, `%size%`, `%current%`, `%min_gs%`, `%closed%`), a channel (guild, say, yell, party/raid or any channel you joined) and a **Post now** button. *Repeat* posts it again every 1 to 10 minutes while Raid manager is ON and spots are still open. The game may refuse automatic posts to some channels; Post now always works from a click.
 - **Templates**: save the group layout, loot rules, size, ratios and reply texts under a name
   and load it again later, even before the raid has formed.
 
@@ -102,8 +105,8 @@ other raid that shows up in a member's saves.
 | --- | --- |
 | `/glk` | Open or close the window |
 | `/glk role tank\|healer\|dps` | Set your role (also the buttons in the window) |
-| `/glk minimap` | Show or hide the minimap button (drag it to move) |
-| `/glk remind` | Turn event reminders and new-event popups on or off |
+| `/glk minimap` | Show or hide the minimap button (drag it to move; hover it for the next event, waiting requests and your next reset) |
+| `/glk remind` | Turn event reminders, new-event popups and new-request popups on or off |
 | `/glk attendance` | Print attendance of players on your events |
 | `/glk share` | Show the download link to give to guildmates |
 | `/glk refresh` | Ask everyone for fresh data |

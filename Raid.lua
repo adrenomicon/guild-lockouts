@@ -14,6 +14,9 @@ local DEFAULTS = {
     minGS = 0,               -- players below this gear score get flagged (0 = off)
     reply = "Need %wanted%. Loot: %loot_rules%",
     closedReply = "Sorry, %class% spots are filled right now.",
+    lfmText = "LFM %raid%, need %wanted%. Loot: %loot_rules%. Whisper inv to join!",
+    lfmChannel = "GUILD", -- GUILD | SAY | YELL | GROUP | CH:<channel name>
+    lfmEvery = 0,         -- repeat every N minutes (0 = only when you press Post now)
     declineReply = "Sorry, no spot for you this time. Thanks for asking!",
 }
 
@@ -501,6 +504,198 @@ function GL.RaidReplyText()
     return fillVars(GL.RaidDB().reply)
 end
 
+---------------------------------------------------------------------------
+-- LFM announcer: one message with placeholders, posted by button or on a timer
+---------------------------------------------------------------------------
+
+function GL.LfmText()
+    local r = GL.RaidDB()
+    local ms = GL.RaidMembers()
+    return fillVars(r.lfmText or DEFAULTS.lfmText, {
+        raid = (r.active and r.active.name) or (tostring(targetSize(r, #ms)) .. "-man"),
+        min_gs = (r.minGS or 0) > 0 and tostring(r.minGS) or "any",
+    })
+end
+
+local lastLfm = 0
+function GL.LfmReset() lastLfm = GetTime() end
+
+function GL.LfmPost(auto)
+    local r = GL.RaidDB()
+    local text = GL.LfmText():sub(1, 250)
+    if strtrim(text) == "" then return end
+    local ch = r.lfmChannel or "GUILD"
+    local ok = true
+    if ch == "GUILD" then
+        if not IsInGuild() then GL.Print("You are not in a guild.") return end
+        ok = pcall(SendChatMessage, text, "GUILD")
+    elseif ch == "SAY" or ch == "YELL" then
+        ok = pcall(SendChatMessage, text, ch)
+    elseif ch == "GROUP" then
+        local c = GL.GroupChannel()
+        if not c then GL.Print("You are not in a group.") return end
+        ok = pcall(SendChatMessage, text, c)
+    else
+        local name = ch:match("^CH:(.+)$")
+        local id = name and GetChannelName(name)
+        if not id or id == 0 then
+            GL.Print("You have not joined the channel \"" .. tostring(name) .. "\".")
+            return
+        end
+        ok = pcall(SendChatMessage, text, "CHANNEL", nil, id)
+    end
+    lastLfm = GetTime()
+    if not auto then GL.Print(ok and "LFM posted." or "The game did not accept the message.") end
+end
+
+C_Timer.NewTicker(20, function()
+    local r = GL.db and GL.db.raid
+    if not r or not r.on or (r.lfmEvery or 0) <= 0 then return end
+    if GL.RaidNeeds().total == 0 then return end -- raid is full: stay quiet
+    if GetTime() - lastLfm < r.lfmEvery * 60 then return end
+    GL.LfmPost(true)
+end)
+
+---------------------------------------------------------------------------
+-- Readiness check: who is not ready for the chosen raid?
+---------------------------------------------------------------------------
+
+function GL.RaidAttuneId(raidName)
+    if raidName and GL.NormRaid(raidName) == GL.NormRaid("Onyxia's Lair") then return "ONY" end
+end
+
+-- e = an entry of GL.GetGroupInfo(). Returns a list of problem codes and whether the
+-- saved / attunement checks were impossible (no add-on data from that player).
+local READY_WORDS = { Lv = "level", GS = "gear score", Saved = "already saved", Attune = "not attuned", Offline = "offline" }
+function GL.Readiness(e, raidName)
+    local probs = {}
+    if (e.level or 0) < GL.RAID_LEVEL then probs[#probs + 1] = "Lv" end
+    if e.gs and GL.GSBelowMin(e.gs) then probs[#probs + 1] = "GS" end
+    if not e.online then probs[#probs + 1] = "Offline" end
+    local unknown = false
+    if raidName then
+        if not e.m then
+            unknown = true
+        else
+            if GL.IsSavedTo(e.m, raidName) then probs[#probs + 1] = "Saved" end
+            local att = GL.RaidAttuneId(raidName)
+            if att and e.m.attune ~= nil and not GL.IsAttuned(e.m, att) then probs[#probs + 1] = "Attune" end
+        end
+    end
+    return probs, unknown
+end
+
+function GL.PostReadiness(raidName)
+    local ch = GL.GroupChannel()
+    if not ch then
+        GL.Print("You are not in a group.")
+        return
+    end
+    local bad = {}
+    for _, e in ipairs(GL.GetGroupInfo()) do
+        if not GL.IsMe(e.key) then
+            local probs = GL.Readiness(e, raidName)
+            if #probs > 0 then
+                local words = {}
+                for _, c in ipairs(probs) do words[#words + 1] = READY_WORDS[c] or c end
+                bad[#bad + 1] = ("%s (%s)"):format(GL.Short(e.key), table.concat(words, ", "))
+            end
+        end
+    end
+    if #bad == 0 then
+        SendChatMessage("Readiness check" .. (raidName and (" for " .. raidName) or "") .. ": everyone is ready.", ch)
+        return
+    end
+    local line = "Not ready" .. (raidName and (" for " .. raidName) or "") .. ": "
+    for i, item in ipairs(bad) do
+        local piece = item .. (i < #bad and "; " or "")
+        if #line + #piece > 240 then
+            SendChatMessage(line, ch)
+            line = ""
+        end
+        line = line .. piece
+    end
+    if line ~= "" then SendChatMessage(line, ch) end
+end
+
+---------------------------------------------------------------------------
+-- Buff check: who has no food and no flask / elixir?
+-- Reads the helpful auras of group members (only those close enough to be seen).
+---------------------------------------------------------------------------
+
+local function spellName(id)
+    if C_Spell and C_Spell.GetSpellInfo then
+        local info = C_Spell.GetSpellInfo(id)
+        return info and info.name
+    end
+    return GetSpellInfo and (GetSpellInfo(id))
+end
+
+-- { food = bool, flask = bool } for a unit, or nil when its buffs cannot be read.
+function GL.BuffState(unit)
+    if not UnitExists(unit) or not UnitIsConnected(unit) then return nil end
+    if not UnitIsUnit(unit, "player") and not UnitIsVisible(unit) then return nil end
+    local wellFed = spellName(19705) or "Well Fed"
+    local state, seen = { food = false, flask = false }, 0
+    local ok = pcall(function()
+        for i = 1, 40 do
+            local name
+            if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
+                local d = C_UnitAuras.GetAuraDataByIndex(unit, i, "HELPFUL")
+                if not d then break end
+                name = d.name
+            else
+                name = UnitBuff(unit, i)
+                if not name then break end
+            end
+            seen = seen + 1
+            if name:find(wellFed, 1, true) or name:find("Well Fed", 1, true) then state.food = true end
+            if name:find("Flask", 1, true) or name:find("Elixir", 1, true) then state.flask = true end
+        end
+    end)
+    if not ok then return nil end
+    return state
+end
+
+function GL.BuffCheck(post)
+    local noFood, noFlask, noData = {}, {}, {}
+    local checked = 0
+    for _, e in ipairs(GL.GetGroupInfo()) do
+        local st = GL.BuffState(e.unit)
+        local name = GL.Short(e.key)
+        if not st then
+            noData[#noData + 1] = name
+        else
+            checked = checked + 1
+            if not st.food then noFood[#noFood + 1] = name end
+            if not st.flask then noFlask[#noFlask + 1] = name end
+        end
+    end
+    local parts = {}
+    if #noFood > 0 then parts[#parts + 1] = "No food: " .. table.concat(noFood, ", ") end
+    if #noFlask > 0 then parts[#parts + 1] = "No flask/elixir: " .. table.concat(noFlask, ", ") end
+    local lines = {}
+    if #parts == 0 then
+        lines[1] = checked > 0 and "Buff check: everyone I can see has food and a flask or elixir."
+            or "Buff check: nobody close enough to check."
+    else
+        lines[1] = "Buff check: " .. table.concat(parts, ". ") .. "."
+    end
+    if #noData > 0 then lines[#lines + 1] = "Out of range, not checked: " .. table.concat(noData, ", ") .. "." end
+
+    local ch = post and GL.GroupChannel()
+    for _, line in ipairs(lines) do
+        -- Long lists are cut into several messages.
+        while #line > 240 do
+            local cut = line:sub(1, 240):match("^(.*), ") or line:sub(1, 240)
+            if ch then SendChatMessage(cut .. ",", ch) else GL.Print(cut .. ",") end
+            line = line:sub(#cut + 3)
+        end
+        if ch then SendChatMessage(line, ch) else GL.Print(line) end
+    end
+    if post and not ch then GL.Print("(You are not in a group, so this was shown here only.)") end
+end
+
 local KEYWORDS = { "inv", "invite", "raid", "spot", "slot", "lfm", "room", "sr" }
 
 -- Words that tell us which class or role the person is asking for.
@@ -739,6 +934,31 @@ function GL.WhisperClear()
     GL.RequestRefresh()
 end
 
+-- A popup and a sound when someone asks for a spot and you are not looking at the Whispers tab.
+-- Muted by /glk remind, like the event reminders. At most one popup per player every 5 minutes.
+local alerted = {}
+local function notifyRequest(w, sender)
+    if not GL.db or GL.db.noRemind or not GL.ShowAlert then return end
+    if GL.WhispersVisible and GL.WhispersVisible() then return end
+    local now = time()
+    if alerted[sender] and now - alerted[sender] < 300 then return end
+    alerted[sender] = now
+    local who = GL.Short(sender)
+    if w.class then who = who .. " (" .. GL.ClassName(w.class) .. ")" end
+    local msg = ("%s asks for a spot: \"%s\""):format(who, (w.text or ""):sub(1, 60))
+    GL.Print("New request: " .. msg)
+    GL.ShowAlert(msg, "Guild Lockouts: new request", GL.OpenWhispers)
+    pcall(PlaySound, SOUNDKIT and SOUNDKIT.READY_CHECK or 8960)
+end
+
+-- /glk alerttest: show the request popup without needing a whisper.
+function GL.TestRequestAlert()
+    if not GL.ShowAlert then return end
+    GL.Print("Test: " .. (GL.db and GL.db.noRemind and "popups are muted (/glk remind turns them on)" or "popups are on"))
+    GL.ShowAlert("Testname (Mage) asks for a spot: \"inv for hyjal\"", "Guild Lockouts: new request", GL.OpenWhispers)
+    pcall(PlaySound, SOUNDKIT and SOUNDKIT.READY_CHECK or 8960)
+end
+
 local f = CreateFrame("Frame")
 f:RegisterEvent("CHAT_MSG_WHISPER")
 f:RegisterEvent("WHO_LIST_UPDATE")
@@ -756,6 +976,7 @@ onWhisper = function(text, sender, _, _, _, _, _, _, _, _, _, guid)
     local r = GL.RaidDB()
     -- Players on your personal lists are handled automatically (Raid manager ON).
     local p = GL.PlayerGet and GL.PlayerGet(GL.Key(sender))
+    if isRequest and not (p and p.list and r.on) then notifyRequest(w, sender) end
     if p and p.list and r.on and isRequest then
         local t = time()
         if not replied[sender] or t - replied[sender] >= 900 then

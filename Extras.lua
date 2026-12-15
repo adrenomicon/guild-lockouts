@@ -139,6 +139,25 @@ function GL.AttendanceText(player)
     return ("%d/%d"):format(a.went, total)
 end
 
+-- Reliability of a player from your own events: percentage of accepted events they came to.
+-- Returns pct, went, total (nil when there is no record yet).
+function GL.Reliability(player)
+    local a = GL.db and GL.db.attendance and GL.db.attendance[player]
+    if not a then return nil end
+    local total = (a.went or 0) + (a.missed or 0)
+    if total == 0 then return nil end
+    return math.floor((a.went or 0) / total * 100 + 0.5), a.went or 0, total
+end
+
+-- "92% (11/12)" coloured green / orange / red; grey while there are fewer than 3 events.
+function GL.ReliabilityText(player)
+    local pct, went, total = GL.Reliability(player)
+    if not pct then return "|cff808080-|r" end
+    if total < 3 then return ("|cff808080%d/%d|r"):format(went, total) end
+    local col = pct >= 90 and "|cff40ff40" or (pct >= 70 and "|cffffa040" or "|cffff6060")
+    return ("%s%d%%|r |cff808080(%d/%d)|r"):format(col, pct, went, total)
+end
+
 function GL.RecordAttendance(ev)
     GL.db.attendance = GL.db.attendance or {}
     GL.db.attDone = GL.db.attDone or {}
@@ -192,7 +211,7 @@ end
 
 local alert, alertToken = nil, 0
 
-local function showAlert(text, title)
+local function showAlert(text, title, onClick)
     if not alert then
         alert = CreateFrame("Frame", "GuildLockoutsAlert", UIParent, "BackdropTemplate")
         alert:SetSize(380, 64)
@@ -210,9 +229,11 @@ local function showAlert(text, title)
         alert.text:SetWidth(350)
         alert:SetScript("OnMouseUp", function(self)
             self:Hide()
-            GL.OpenEvents()
+            local go = self.click or GL.OpenEvents
+            go()
         end)
     end
+    alert.click = onClick
     alert.title:SetText(title or "Guild Lockouts: event reminder")
     alert.text:SetText(text)
     alert:Show()
@@ -237,6 +258,8 @@ function GL.OnNewEvent(ev)
     end
     GL.UpdateBadges()
 end
+
+GL.ShowAlert = showAlert
 
 -- Smallest first: if we log in 3 minutes before the start, only the "5 minutes" one counts.
 local THRESHOLDS = { 300, 1800 }
@@ -334,7 +357,7 @@ function GL.InitMinimap()
         local icon = mmButton:CreateTexture(nil, "BACKGROUND")
         icon:SetSize(20, 20)
         icon:SetPoint("CENTER", 0, 0)
-        icon:SetTexture("Interface\\Icons\\INV_Misc_Note_01")
+        icon:SetTexture("Interface\\Icons\\INV_Scroll_11")
         local border = mmButton:CreateTexture(nil, "OVERLAY")
         border:SetSize(53, 53)
         border:SetPoint("TOPLEFT")
@@ -344,8 +367,50 @@ function GL.InitMinimap()
         mmButton:SetScript("OnClick", function() GL.Toggle() end)
         mmButton:SetScript("OnEnter", function(self)
             GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-            GameTooltip:AddLine("Guild Lockouts")
-            GameTooltip:AddLine("Click: open or close. Drag: move.", 1, 1, 1)
+            GameTooltip:AddLine("Guild Lockouts", 1, 0.82, 0.1)
+            local now = time()
+
+            -- next event
+            local nextEv
+            for _, ev in pairs(GL.events) do
+                if ev.startAt and ev.startAt > now and (not nextEv or ev.startAt < nextEv.startAt) then nextEv = ev end
+            end
+            if nextEv then
+                GameTooltip:AddLine("Next event: " .. nextEv.instance .. ", " .. nextEv.when
+                    .. (GL.FmtIn and ("  (" .. GL.FmtIn(nextEv.startAt) .. ")") or ""), 1, 1, 1)
+                local mine = nextEv.roster[GL.me]
+                if mine then
+                    GameTooltip:AddLine(("You are signed up as %s (%s)."):format(mine.role or "?", mine.status), 0.4, 1, 0.4)
+                elseif nextEv.owner ~= GL.me then
+                    GameTooltip:AddLine("You have not signed up yet.", 1, 0.63, 0.25)
+                end
+            else
+                GameTooltip:AddLine("No upcoming event.", 0.6, 0.6, 0.6)
+            end
+
+            -- waiting requests and new events
+            local pending = GL.PendingWhispers and GL.PendingWhispers() or 0
+            if pending > 0 then
+                GameTooltip:AddLine(pending .. " whisper request" .. (pending > 1 and "s" or "") .. " waiting.", 0.4, 1, 0.4)
+            end
+            local unseen = 0
+            for id in pairs(GL.db.unseen or {}) do if GL.events[id] then unseen = unseen + 1 end end
+            if unseen > 0 then
+                GameTooltip:AddLine(unseen .. " new event" .. (unseen > 1 and "s" or "") .. " you have not looked at.", 0.4, 1, 0.4)
+            end
+
+            -- your next lockout reset
+            local me = GL.members[GL.me]
+            local soon
+            for _, l in ipairs(me and me.lockouts or {}) do
+                if l.resetAt > now and (not soon or l.resetAt < soon.resetAt) then soon = l end
+            end
+            if soon then
+                GameTooltip:AddLine("Your next reset: " .. soon.name .. (GL.FmtIn and (" " .. GL.FmtIn(soon.resetAt)) or ""), 1, 1, 1)
+            end
+
+            GameTooltip:AddLine(" ")
+            GameTooltip:AddLine("Click: open or close. Drag: move.", 0.6, 0.6, 0.6)
             GameTooltip:Show()
         end)
         mmButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
