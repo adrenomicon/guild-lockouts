@@ -1756,6 +1756,7 @@ local function layoutForMode()
     for m, p in pairs(sidePanels) do p:SetShown(m == mode) end
     for m, t in pairs(tabs) do t:SetActive(m == mode) end
     newEventBtn:SetShown(mode == "events")
+    if newEventBtn.recur then newEventBtn.recur:SetShown(mode == "events") end
     if postIssuesBtn then
         postIssuesBtn:SetShown(mode == "group")
         if postIssuesBtn.buffBtn then postIssuesBtn.buffBtn:SetShown(mode == "group") end
@@ -3471,6 +3472,15 @@ local function buildGroupExtras()
     postIssuesBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
     postIssuesBtn:Hide()
 
+    -- Events tab: the recurring schedules.
+    local recurBtn = flatButton(frame)
+    recurBtn:SetSize(110, 24)
+    recurBtn:SetPoint("RIGHT", newEventBtn, "LEFT", -8, 0)
+    recurBtn:SetText("Recurring...")
+    recurBtn:SetScript("OnClick", function() GL.ShowRecurDialog() end)
+    recurBtn:Hide()
+    newEventBtn.recur = recurBtn
+
     local buffBtn = flatButton(frame)
     buffBtn:SetSize(100, 24)
     buffBtn:SetPoint("RIGHT", postIssuesBtn, "LEFT", -8, 0)
@@ -3921,6 +3931,198 @@ local function fmtIn(t)
     return ("in %dm"):format(m)
 end
 GL.FmtIn = fmtIn
+GL.ServerNow, GL.SelToEpoch, GL.SelText = serverNow, selToEpoch, selText
+
+-- Recurring events: the schedules and a small form to add one.
+local recurDlg
+local function chooseFrom(anchor, entries, onPick)
+    if MenuUtil and MenuUtil.CreateContextMenu then
+        local ok = pcall(MenuUtil.CreateContextMenu, anchor, function(_, root)
+            pcall(function() root:SetScrollMode(20 * 12) end)
+            for _, e in ipairs(entries) do
+                root:CreateRadio(e.label, function() return e.selected end, function() onPick(e.value) end)
+            end
+        end)
+        if ok then return end
+    end
+    for i, e in ipairs(entries) do -- no client menu: step to the next value
+        if e.selected then onPick(entries[i % #entries + 1].value) return end
+    end
+    onPick(entries[1].value)
+end
+
+function GL.ShowRecurDialog()
+    if not recurDlg then
+        local d = CreateFrame("Frame", "GuildLockoutsRecurDialog", UIParent, "BackdropTemplate")
+        d:SetSize(580, 420)
+        d:SetPoint("CENTER")
+        d:SetFrameStrata("DIALOG")
+        d:EnableMouse(true)
+        flatBackdrop(d, T.bg, T.gold)
+        tinsert(UISpecialFrames, "GuildLockoutsRecurDialog")
+        local title = d:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+        title:SetPoint("TOPLEFT", 16, -14)
+        title:SetText("Recurring events")
+        local info = d:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        info:SetPoint("TOPLEFT", 16, -42)
+        info:SetWidth(548)
+        info:SetJustifyH("LEFT")
+        info:SetText("A schedule creates the next event by itself a few days ahead, while the game is running on your side. "
+            .. "Times are server time. If you cancel an event it is not made again.")
+
+        d.rows = {}
+        for i = 1, 6 do
+            local row = CreateFrame("Frame", nil, d)
+            row:SetSize(548, 26)
+            row:SetPoint("TOPLEFT", 16, -86 - (i - 1) * 28)
+            row.text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            row.text:SetPoint("LEFT", 6, 0)
+            row.text:SetWidth(380)
+            row.text:SetJustifyH("LEFT")
+            row.toggle = flatButton(row)
+            row.toggle:SetSize(60, 22)
+            row.toggle:SetPoint("RIGHT", -34, 0)
+            row.del = flatButton(row)
+            row.del:SetSize(24, 22)
+            row.del:SetPoint("RIGHT", 0, 0)
+            row.del:SetText("x")
+            row:Hide()
+            d.rows[i] = row
+        end
+        d.empty = d:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        d.empty:SetPoint("TOPLEFT", 22, -92)
+        d.empty:SetText("No schedules yet. Fill in the form below and press Add schedule.")
+
+        -- Form
+        d.form = { wday = 4, hour = 20, min = 0, lead = 5, post = false }
+        local function lab(text, x, y)
+            local fs = d:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            fs:SetPoint("TOPLEFT", x, y)
+            fs:SetText(text)
+            return fs
+        end
+        local line = d:CreateTexture(nil, "ARTWORK")
+        line:SetPoint("TOPLEFT", 16, -262)
+        line:SetSize(548, 1)
+        line:SetColorTexture(unpack(T.line))
+        lab("New schedule", 16, -274)
+        lab("Raid", 16, -306)
+        d.inst = newEditBox(d)
+        d.inst:SetSize(190, 24)
+        d.inst:SetPoint("TOPLEFT", 56, -302)
+        flatBackdrop(d.inst, { 0.04, 0.035, 0.03, 1 }, T.line)
+        d.inst:SetFontObject("GameFontHighlightSmall")
+        d.inst:SetTextInsets(8, 8, 0, 0)
+        d.inst:SetAutoFocus(false)
+        d.inst:SetMaxLetters(40)
+        d.inst:SetScript("OnEscapePressed", d.inst.ClearFocus)
+        d.inst:SetText("Onyxia's Lair")
+        attachSuggestions(d.inst, d, function(q)
+            q = q:lower()
+            local out = {}
+            for _, r in ipairs(RAID_PRESETS) do
+                if r:lower():find(q, 1, true) then out[#out + 1] = { name = r, rank = 1 } end
+            end
+            return out
+        end)
+        lab("Every", 262, -306)
+        d.dayBtn = flatButton(d)
+        d.dayBtn:SetSize(100, 24)
+        d.dayBtn:SetPoint("TOPLEFT", 306, -302)
+        lab("at", 414, -306)
+        d.hourBtn = flatButton(d)
+        d.hourBtn:SetSize(44, 24)
+        d.hourBtn:SetPoint("TOPLEFT", 436, -302)
+        d.minBtn = flatButton(d)
+        d.minBtn:SetSize(44, 24)
+        d.minBtn:SetPoint("LEFT", d.hourBtn, "RIGHT", 4, 0)
+        lab("server time", 16, -342)
+        lab("Create the event", 100, -342)
+        d.leadBtn = flatButton(d)
+        d.leadBtn:SetSize(150, 24)
+        d.leadBtn:SetPoint("TOPLEFT", 226, -338)
+        d.postCheck = CreateFrame("CheckButton", nil, d, "UICheckButtonTemplate")
+        d.postCheck:SetSize(24, 24)
+        d.postCheck:SetPoint("TOPLEFT", 392, -338)
+        local postLabel = d:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        postLabel:SetPoint("LEFT", d.postCheck, "RIGHT", 2, 0)
+        postLabel:SetText("Announce in guild chat")
+        d.postCheck:SetScript("OnClick", function(self) d.form.post = self:GetChecked() and true or false end)
+
+        local function sync()
+            local f = d.form
+            d.dayBtn:SetText(GL.WEEKDAYS[f.wday])
+            d.hourBtn:SetText(("%02d"):format(f.hour))
+            d.minBtn:SetText(("%02d"):format(f.min))
+            d.leadBtn:SetText(f.lead .. (f.lead == 1 and " day ahead" or " days ahead"))
+            d.postCheck:SetChecked(f.post)
+        end
+        d.sync = sync
+        d.dayBtn:SetScript("OnClick", function(self)
+            local e = {}
+            for i, n in ipairs(GL.WEEKDAYS) do e[#e + 1] = { label = n, value = i, selected = d.form.wday == i } end
+            chooseFrom(self, e, function(v) d.form.wday = v; sync() end)
+        end)
+        d.hourBtn:SetScript("OnClick", function(self)
+            local e = {}
+            for h = 0, 23 do e[#e + 1] = { label = ("%02d"):format(h), value = h, selected = d.form.hour == h } end
+            chooseFrom(self, e, function(v) d.form.hour = v; sync() end)
+        end)
+        d.minBtn:SetScript("OnClick", function(self)
+            local e = {}
+            for _, m in ipairs({ 0, 15, 30, 45 }) do e[#e + 1] = { label = ("%02d"):format(m), value = m, selected = d.form.min == m } end
+            chooseFrom(self, e, function(v) d.form.min = v; sync() end)
+        end)
+        d.leadBtn:SetScript("OnClick", function(self)
+            local e = {}
+            for _, n in ipairs({ 1, 2, 3, 4, 5, 6, 7 }) do
+                e[#e + 1] = { label = n .. (n == 1 and " day ahead" or " days ahead"), value = n, selected = d.form.lead == n }
+            end
+            chooseFrom(self, e, function(v) d.form.lead = v; sync() end)
+        end)
+
+        local add = flatButton(d)
+        add:SetSize(130, 26)
+        add:SetPoint("BOTTOMLEFT", 16, 16)
+        add:SetText("Add schedule")
+        add:SetScript("OnClick", function()
+            local f = d.form
+            if GL.RecurAdd(d.inst:GetText(), f.wday, f.hour, f.min, f.lead, f.post) then d.refresh() end
+        end)
+        local close = flatButton(d)
+        close:SetSize(90, 26)
+        close:SetPoint("BOTTOMRIGHT", -16, 16)
+        close:SetText("Close")
+        close:SetScript("OnClick", function() d:Hide() end)
+
+        function d.refresh()
+            local list = GL.RecurList()
+            d.empty:SetShown(#list == 0)
+            for i, row in ipairs(d.rows) do
+                local rule = list[i]
+                if rule then
+                    local at = GL.RecurNext(rule)
+                    row.text:SetText(GL.RecurText(rule) .. "  |cff808080(" .. (rule.lead or 5) .. "d ahead, next "
+                        .. (at and GL.FmtIn(at) or "?") .. (rule.post and ", guild post" or "") .. ")|r")
+                    row.toggle:SetText(rule.on == false and "|cffff6060Paused|r" or "|cff40ff40On|r")
+                    row.toggle:SetScript("OnClick", function()
+                        rule.on = (rule.on == false)
+                        if rule.on then GL.RecurCheck() end
+                        d.refresh()
+                    end)
+                    row.del:SetScript("OnClick", function() GL.RecurRemove(rule); d.refresh() end)
+                    row:Show()
+                else
+                    row:Hide()
+                end
+            end
+        end
+        sync()
+        recurDlg = d
+    end
+    recurDlg.refresh()
+    recurDlg:Show()
+end
 
 local newDlg, instBox, summary, ddMenu
 local sel = {}
