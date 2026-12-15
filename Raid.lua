@@ -10,7 +10,7 @@ local DEFAULTS = {
     on = false,
     msos = true, sr = false, hr = false, lc = false,
     size = "Auto",
-    tanks5 = 0.5, heal5 = 1, -- wanted tanks / healers per 5 players, set by the user
+    wantTanks = 2, wantHealers = 2, wantDps = 6, -- how many of each role you want in the raid, set by the user
     minGS = 0,               -- players below this gear score get flagged (0 = off)
     reply = "Need %wanted%. Loot: %loot_rules%",
     closedReply = "Sorry, %class% spots are filled right now.",
@@ -48,17 +48,103 @@ function GL.RaidMembers()
     local inRaid = IsInRaid()
     for _, g in ipairs(GL.GetGroupInfo()) do
         local idx = inRaid and tonumber((g.unit or ""):match("^raid(%d+)$")) or nil
-        local sub = 1
+        local sub, rank, raidRole, isML = 1, 0, nil, false
         if idx and GetRaidRosterInfo then
-            local _, _, s = GetRaidRosterInfo(idx)
-            sub = s or 1
+            local _, rk, s, _, _, _, _, _, _, rr, ml = GetRaidRosterInfo(idx)
+            sub, rank, raidRole, isML = s or 1, rk or 0, rr, ml and true or false
         end
         local m = { key = g.key, unit = g.unit, index = idx, subgroup = sub,
+            rank = rank, raidRole = raidRole, isML = isML,
+            isLeader = (rank == 2) or (g.unit and UnitIsGroupLeader(g.unit)) and true or false,
             class = g.class, role = g.role or "DPS", online = g.online, ilvl = g.ilvl, gs = g.gs, gsApprox = g.gsApprox }
         out[#out + 1] = m
         byKey[m.key] = m
     end
     return out, byKey
+end
+
+-- Small icons in front of a name: leader, assistant, main tank, main assist, master looter.
+local MARK = "|TInterface/GroupFrame/UI-Group-%s:16|t"
+function GL.RaidMarks(m)
+    local s = ""
+    if m.isLeader then s = s .. MARK:format("LeaderIcon")
+    elseif m.rank == 1 then s = s .. MARK:format("AssistantIcon") end
+    if m.raidRole == "MAINTANK" then s = s .. MARK:format("MainTankIcon")
+    elseif m.raidRole == "MAINASSIST" then s = s .. MARK:format("MainAssistIcon") end
+    if m.isML then s = s .. MARK:format("MasterLooter") end
+    return s
+end
+
+-- Right-click menu for a raid member, like the game's own raid panel.
+function GL.RaidMemberMenu(owner, key)
+    local _, by = GL.RaidMembers()
+    local m = by[key]
+    if not m or not m.unit then return end
+    if not (MenuUtil and MenuUtil.CreateContextMenu) then
+        GL.Print("This client has no context menu for raid assignments.")
+        return
+    end
+    local unit = m.unit
+    local isMe = UnitIsUnit(unit, "player")
+    local leader = UnitIsGroupLeader("player")
+    local raid = IsInRaid()
+    local assist = raid and UnitIsGroupAssistant("player")
+    local function call(fn, ...)
+        if not fn then
+            GL.Print("This action is not available in this client.")
+            return
+        end
+        local ok, err = pcall(fn, ...)
+        if not ok then GL.Print("Could not do that: " .. tostring(err)) end
+        GL.RequestRefresh()
+    end
+    local function toggleRole(role)
+        if m.raidRole == role then
+            call(ClearPartyAssignment, role, unit)
+        else
+            call(SetPartyAssignment, role, unit)
+        end
+    end
+    pcall(function()
+        MenuUtil.CreateContextMenu(owner, function(_, root)
+            root:CreateTitle(GL.Short(key))
+            if not IsInGroup() then
+                root:CreateTitle("Not in a group")
+                return
+            end
+            if leader and not isMe then
+                root:CreateButton("Promote to leader", function()
+                    call((C_PartyInfo and C_PartyInfo.PromoteToLeader) or PromoteToLeader, unit)
+                end)
+            end
+            if raid and leader and not isMe then
+                if m.rank == 1 then
+                    root:CreateButton("Demote assistant", function()
+                        call((C_PartyInfo and C_PartyInfo.DemoteAssistant) or DemoteAssistant, unit)
+                    end)
+                elseif m.rank == 0 then
+                    root:CreateButton("Promote to assistant", function()
+                        call((C_PartyInfo and C_PartyInfo.PromoteToAssistant) or PromoteToAssistant, unit)
+                    end)
+                end
+            end
+            if raid and (leader or assist) then
+                root:CreateButton(m.raidRole == "MAINTANK" and "Clear main tank" or "Set as main tank",
+                    function() toggleRole("MAINTANK") end)
+                root:CreateButton(m.raidRole == "MAINASSIST" and "Clear main assist" or "Set as main assist",
+                    function() toggleRole("MAINASSIST") end)
+            end
+            if leader then
+                root:CreateButton("Make master looter", function()
+                    call((C_PartyInfo and C_PartyInfo.SetLootMethod) or SetLootMethod, "master", (UnitName(unit)))
+                end)
+            end
+            if (leader or assist) and not isMe then
+                root:CreateDivider()
+                root:CreateButton("|cffff6060Remove from group|r", function() GL.RemoveFromGroup(m) end)
+            end
+        end)
+    end)
 end
 
 function GL.RaidCanManage()
@@ -122,13 +208,10 @@ local function targetSize(r, n)
     return 40
 end
 
--- Tanks and healers we'd like for a raid of this size (user-set ratios per 5 players).
+-- Tanks and healers wanted: exactly the numbers the user typed (never more than the raid size).
 function GL.RaidTargets(size)
     local r = GL.RaidDB()
-    local groups = size / 5
-    local tanks = math.floor(groups * r.tanks5 + 0.5)
-    if r.tanks5 > 0 then tanks = math.max(1, tanks) end
-    return tanks, math.floor(groups * r.heal5 + 0.5)
+    return math.min(r.wantTanks, size), math.min(r.wantHealers, size), math.min(r.wantDps, size)
 end
 
 function GL.RaidTargetSize(n)
@@ -299,22 +382,12 @@ end
 ---------------------------------------------------------------------------
 
 function GL.RaidWanted()
-    local r = GL.RaidDB()
-    local ms = GL.RaidMembers()
-    local size = targetSize(r, #ms)
-    local tanks, healers = 0, 0
-    for _, m in ipairs(ms) do
-        if m.role == "TANK" then tanks = tanks + 1 elseif m.role == "HEALER" then healers = healers + 1 end
-    end
-    local wantT, wantH = GL.RaidTargets(size)
-    local total = size - #ms
-    if total <= 0 then return "nobody, the raid is full" end
+    local need = GL.RaidNeeds()
+    if need.total == 0 then return "nobody, the raid is full" end
     local parts = {}
-    local needT, needH = math.max(0, wantT - tanks), math.max(0, wantH - healers)
-    if needT > 0 then parts[#parts + 1] = needT .. " tank" .. (needT > 1 and "s" or "") end
-    if needH > 0 then parts[#parts + 1] = needH .. " healer" .. (needH > 1 and "s" or "") end
-    local needD = total - needT - needH
-    if needD > 0 then parts[#parts + 1] = needD .. " dps" end
+    if need.tank > 0 then parts[#parts + 1] = need.tank .. " tank" .. (need.tank > 1 and "s" or "") end
+    if need.healer > 0 then parts[#parts + 1] = need.healer .. " healer" .. (need.healer > 1 and "s" or "") end
+    if need.dps > 0 then parts[#parts + 1] = need.dps .. " dps" end
     return table.concat(parts, ", ")
 end
 
@@ -374,6 +447,27 @@ function GL.RemoveFromGroup(e)
     local why = (e.gs and GL.GSBelowMin(e.gs))
         and (" Their GS is %d, your minimum is %d."):format(e.gs, GL.RaidDB().minGS) or ""
     StaticPopup_Show("GUILDLOCKOUTS_REMOVE", ("Remove %s from the group?%s"):format(name, why), nil, name)
+end
+
+-- How many of each role are still missing for the chosen raid size (all 0 when full).
+function GL.RaidNeeds()
+    local r = GL.RaidDB()
+    local ms = GL.RaidMembers()
+    local size = targetSize(r, #ms)
+    local tanks, healers = 0, 0
+    for _, m in ipairs(ms) do
+        if m.role == "TANK" then tanks = tanks + 1 elseif m.role == "HEALER" then healers = healers + 1 end
+    end
+    local dps = #ms - tanks - healers
+    local wantT, wantH, wantD = GL.RaidTargets(size)
+    local out = {
+        size = size,
+        tank = math.max(0, wantT - tanks),
+        healer = math.max(0, wantH - healers),
+        dps = math.max(0, wantD - dps),
+    }
+    out.total = out.tank + out.healer + out.dps
+    return out
 end
 
 -- "Hunter, Mage, Tank" of everything switched off.
@@ -715,11 +809,21 @@ function GL.RaidSaveTemplate(name)
     r.templates[name] = {
         plan = copy(r.plan), size = r.size, reply = r.reply,
         msos = r.msos, sr = r.sr, hr = r.hr, lc = r.lc,
-        tanks5 = r.tanks5, heal5 = r.heal5, minGS = r.minGS,
+        wantTanks = r.wantTanks, wantHealers = r.wantHealers, wantDps = r.wantDps, minGS = r.minGS,
         closed = copy(r.closed), closedRoles = copy(r.closedRoles), closedReply = r.closedReply,
     }
+    r.active = { kind = "mine", name = name, size = r.size, tanks = r.wantTanks, healers = r.wantHealers, dps = r.wantDps }
     GL.Print(("Template \"%s\" saved."):format(name))
     return true
+end
+
+-- Which setup / template is loaded, and whether its numbers were changed afterwards.
+function GL.RaidActiveInfo()
+    local r = GL.RaidDB()
+    local a = r.active
+    if not a then return nil end
+    local changed = r.size ~= a.size or r.wantTanks ~= a.tanks or r.wantHealers ~= a.healers or r.wantDps ~= a.dps
+    return { name = a.name, kind = a.kind, changed = changed }
 end
 
 function GL.RaidLoadTemplate(name)
@@ -729,11 +833,13 @@ function GL.RaidLoadTemplate(name)
     r.plan = copy(t.plan)
     r.size, r.reply = t.size or "Auto", t.reply or DEFAULTS.reply
     r.msos, r.sr, r.hr, r.lc = t.msos, t.sr, t.hr, t.lc
-    r.tanks5, r.heal5 = t.tanks5 or r.tanks5, t.heal5 or r.heal5
+    r.wantTanks, r.wantHealers = t.wantTanks or r.wantTanks, t.wantHealers or r.wantHealers
+    r.wantDps = t.wantDps or r.wantDps
     r.minGS = t.minGS or r.minGS
     r.closed, r.closedRoles = copy(t.closed or {}), copy(t.closedRoles or {})
     r.closedReply = t.closedReply or r.closedReply
     r.fromTemplate = true
+    r.active = { kind = "mine", name = name, size = r.size, tanks = r.wantTanks, healers = r.wantHealers, dps = r.wantDps }
     GL.RaidSyncPlan()
     GL.Print(("Template \"%s\" loaded. Players not in your group are greyed; press Apply groups when ready."):format(name))
     GL.RequestRefresh()
@@ -741,6 +847,21 @@ end
 
 function GL.RaidDeleteTemplate(name)
     GL.RaidDB().templates[name] = nil
+    GL.RequestRefresh()
+end
+
+-- Built-in, common setups. They set the raid size and how many tanks / healers / damage dealers you want.
+GL.DEFAULT_TEMPLATES = {
+    { short = "Barrow Deeps (10)", name = "Barrow Deeps, 10: 2 tanks, 3 healers, 5 damage", size = 10, tanks = 2, healers = 3, dps = 5 },
+    { short = "Hyjal Summit (20)", name = "Hyjal Summit, 20: 2 tanks, 4 healers, 14 damage", size = 20, tanks = 2, healers = 4, dps = 14 },
+    { short = "Onyxia's Lair (40)", name = "Onyxia's Lair, 40: 2 tanks, 10 healers, 28 damage", size = 40, tanks = 2, healers = 10, dps = 28 },
+}
+
+function GL.RaidLoadDefault(d)
+    local r = GL.RaidDB()
+    r.size, r.wantTanks, r.wantHealers, r.wantDps = d.size, d.tanks, d.healers, d.dps
+    r.active = { kind = "common", name = d.short or d.name, size = d.size, tanks = d.tanks, healers = d.healers, dps = d.dps }
+    GL.Print(("Setup loaded: %s."):format(d.name))
     GL.RequestRefresh()
 end
 

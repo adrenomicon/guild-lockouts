@@ -47,7 +47,7 @@ button (bottom bar) and the **Info** tab show the download link to copy or post 
 | **Whispers** | Inbox of players who whispered you for a spot ("inv", "raid", "spot"...), one line per player, newest first, with class, gear score if known and their latest message. Every further whisper from the same player is added under that line (the **+ 3** button unfolds the whole conversation) instead of creating new lines. **Locate** looks the player up with the game's /who and shows their level and zone. **Invite** (turns a full party into a raid first) or **Decline** (sends your decline reply, which you edit in the bar on top) sit right next to the line. The tab shows a green count of unanswered requests. |
 | **Players** | Your private player book, stored only on your computer. People you group with are noted automatically (class, role, level, where, when). Rate them 0 to 3 stars, put them on an **auto-invite** or **auto-decline** list, or add a name by hand. See below. |
 | **Professions** | Professions and skill levels of everyone with the add-on, filterable by profession. Green means maxed. |
-| **Info** | Add-on status, commands, a short guide, the download link, diagnostics and a data reset button. |
+| **Info** | Add-on status, commands, a short guide, the download link, diagnostics, a data reset button and the **Look** switch (flat dark style, or the game's classic panel, button and tab artwork; needs a reload). |
 
 Raids known by the **Saved to** filters: Onyxia's Lair, Hyjal Summit, Barrow Deeps, plus any
 other raid that shows up in a member's saves.
@@ -61,8 +61,8 @@ other raid that shows up in a member's saves.
   takes over the groups as they are now. Orange slots are not in their planned group yet.
 - **Loot rules**: MS>OS, Soft reserve, Hard reserve, Loot council. *Send loot rules* posts
   them to raid or party chat; as leader it also sets master looter or group loot.
-- **Raid size and roles**: Auto, 10, 20, 25 or 40, and how many tanks and healers you want
-  per 5 players (left click +0.5, right click -0.5). The sidebar shows what is still needed.
+- **Raid size and roles**: drop-downs for the raid size (Auto, 10, 20, 25, 40) and for how many
+  tanks, healers and damage dealers you want (0 to 40 each). The left panel shows what is still needed.
 - **Auto-response**: while *Raid manager* is ON and you are grouped, the add-on answers
   whispers such as "inv", "raid" or "spot" once per player every 15 minutes. The text is yours,
   with the placeholders `%wanted%`, `%loot_rules%`, `%size%`, `%current%` and `%closed%`.

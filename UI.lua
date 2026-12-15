@@ -1,6 +1,6 @@
 local ADDON, GL = ...
 
-local ROW_H, ROW_W = 20, 640
+local ROW_H, ROW_W = 28, 640
 local mode = "lockouts"
 local frame, content, scroll, guildBar, classBtn, classMenu, levelCheck, levelLabel
 local savedBtn, groupSavedBtn, savedMenu
@@ -39,21 +39,69 @@ local T = {
     text   = { 0.850, 0.830, 0.780, 1 },
 }
 
+-- "Classic look": the game's own tooltip / panel button / tab artwork instead of flat colours.
+-- Chosen in the Info tab; applied when the window is built (needs a /reload to switch).
+local classic, INSET = false, 1
+local CLASSIC_EDGE = {
+    bgFile = "Interface\\Tooltips\\UI-Tooltip-Background", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+    tile = true, tileSize = 16, edgeSize = 12, insets = { left = 3, right = 3, top = 3, bottom = 3 },
+}
+local PANEL_BTN = "Interface\\Buttons\\UI-Panel-Button-"
+
 local function flatBackdrop(f, bg, border)
+    if not f.SetBackdrop then return end -- the game's own input boxes draw themselves
+    if classic then
+        f:SetBackdrop(CLASSIC_EDGE)
+        f:SetBackdropColor(bg[1], bg[2], bg[3], math.max(bg[4] or 1, 0.9))
+        f:SetBackdropBorderColor(unpack(border))
+        return
+    end
     f:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
     f:SetBackdropColor(unpack(bg))
     f:SetBackdropBorderColor(unpack(border))
 end
 
+-- A small down arrow on the right of a button, so it is clear that it opens a list.
+local function dropdownArrow(btn)
+    local arrow = btn:CreateTexture(nil, "OVERLAY")
+    arrow:SetTexture("Interface/ChatFrame/UI-ChatIcon-ScrollDown-Up")
+    arrow:SetSize(18, 18)
+    arrow:SetPoint("RIGHT", btn, "RIGHT", -3, -1)
+    btn.arrow = arrow
+    return btn
+end
+
+-- Edit box: flat style, or the game's own input box in the Classic look.
+local function newEditBox(parent)
+    if classic then
+        local e = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
+        e:SetAutoFocus(false)
+        -- No backdrop to colour; keep the focus-highlight calls of the flat style harmless.
+        e.SetBackdropColor = function() end
+        e.SetBackdropBorderColor = function() end
+        return e
+    end
+    return CreateFrame("EditBox", nil, parent, "BackdropTemplate")
+end
+
 -- Flat button with a gold outline. Call :SetText / :SetSize on the result as usual.
 -- :SetActive(true) shows it as selected.
 local function flatButton(parent)
-    local b = CreateFrame("Button", nil, parent, "BackdropTemplate")
-    b:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
+    -- Classic look: the game's own panel button, drawn and animated by the client.
+    local b = CreateFrame("Button", nil, parent, classic and "UIPanelButtonTemplate" or "BackdropTemplate")
     b:SetNormalFontObject("GameFontNormalSmall")
     b:SetHighlightFontObject("GameFontHighlightSmall")
     b:SetDisabledFontObject("GameFontDisableSmall")
     b.active = false
+    if classic then
+        function b:Paint() end
+        function b:SetActive(on)
+            self.active = on and true or false
+            if self.active then self:LockHighlight() else self:UnlockHighlight() end
+        end
+        return b
+    end
+    b:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
     function b:Paint(hover)
         self:SetBackdropColor(unpack(self.active and T.active or (hover and T.hover or T.btn)))
         self:SetBackdropBorderColor(unpack(self.active and T.gold or T.line))
@@ -92,6 +140,22 @@ local function makeTab(parent, label)
         self.line:SetShown(self.on)
         self.bg:SetColorTexture(1, 0.82, 0.1, self.on and 0.12 or 0)
         if self.on then self.fs:SetTextColor(unpack(T.gold)) else self.fs:SetTextColor(unpack(T.text)) end
+    end
+    if classic then
+        t.tex = t:CreateTexture(nil, "BACKGROUND")
+        t.tex:SetAllPoints()
+        t.tex:SetTexture("Interface\\PaperDollInfoFrame\\UI-Character-InActiveTab")
+        t.tex:SetTexCoord(0, 1, 1, 0) -- these tabs hang below a frame; ours sit on top, so flip them
+        t:SetScript("OnEnter", nil)
+        t:SetScript("OnLeave", nil)
+        function t:SetActive(on)
+            self.on = on and true or false
+            -- Same artwork for every tab (the active one has a different size); the active tab is marked by colour.
+            self.tex:SetVertexColor(self.on and 1 or 0.65, self.on and 1 or 0.65, self.on and 1 or 0.65)
+            self.bg:SetColorTexture(0, 0, 0, 0)
+            self.line:SetShown(self.on)
+            if self.on then self.fs:SetTextColor(unpack(T.gold)) else self.fs:SetTextColor(unpack(T.text)) end
+        end
     end
     t:SetActive(false)
     return t
@@ -159,6 +223,42 @@ local function colorClass(class, text)
     return ("|cff%02x%02x%02x%s|r"):format(c.r * 255, c.g * 255, c.b * 255, text)
 end
 
+-- The class icon the client already has (the group finder's), as inline text. "" if missing.
+local function classIcon(class, size)
+    if not class or not CreateAtlasMarkup then return "" end
+    local atlas = "groupfinder-icon-class-" .. class:lower()
+    if C_Texture and C_Texture.GetAtlasInfo and not C_Texture.GetAtlasInfo(atlas) then return "" end
+    size = size or 26
+    return CreateAtlasMarkup(atlas, size, size) .. " "
+end
+
+-- Tank / healer / damage icons the client already has (the group finder's), or nil.
+local ROLE_ATLAS = { TANK = "tank", HEALER = "heal", DPS = "dps" }
+local function roleIcon(role, size)
+    local key = ROLE_ATLAS[role or ""]
+    if not key or not CreateAtlasMarkup then return nil end
+    size = size or 26
+    for _, kind in ipairs({ "large", "micro" }) do
+        local atlas = "groupfinder-icon-role-" .. kind .. "-" .. key
+        if not (C_Texture and C_Texture.GetAtlasInfo) or C_Texture.GetAtlasInfo(atlas) then
+            return CreateAtlasMarkup(atlas, size, size)
+        end
+    end
+end
+
+-- Classic look: pop up the client's own menu under a button. entries = { label, selected, onClick }.
+-- Returns false (so the caller draws its own menu) when that is not possible.
+local function popupMenu(anchor, entries)
+    if not (classic and MenuUtil and MenuUtil.CreateContextMenu) then return false end
+    return (pcall(function()
+        MenuUtil.CreateContextMenu(anchor, function(_, root)
+            for _, e in ipairs(entries) do
+                root:CreateRadio(e.label, function() return e.selected end, function() e.onClick() end)
+            end
+        end)
+    end))
+end
+
 local function className(class)
     local names = LOCALIZED_CLASS_NAMES_MALE or {}
     return names[class] or class or "?"
@@ -182,9 +282,9 @@ local function memberRow(key, m, extra)
         or "|cff808080cached|r"
     return {
         cols = {
-            "    " .. colorClass(m.class, GL.Short(key)),
+            classIcon(m.class) .. colorClass(m.class, GL.Short(key)),
             colorClass(m.class, className(m.class)),
-            ROLE_LABEL[m.role] or "DPS",
+            roleIcon(m.role or "DPS") or ROLE_LABEL[m.role] or "DPS",
             tostring(m.ilvl or 0),
             extra or online,
         },
@@ -352,7 +452,7 @@ local ROLE_RANK = { TANK = 1, HEALER = 2, DPS = 3 }
 local ROLE_COLOR = { TANK = "ff6fa8ff", HEALER = "ff40ff40", DPS = "ffff8040" }
 local function roleText(m)
     if not m or not m.role then return "|cff808080?|r", 9 end
-    return "|c" .. (ROLE_COLOR[m.role] or "ffffffff") .. (ROLE_LABEL[m.role] or m.role) .. "|r",
+    return roleIcon(m.role) or ("|c" .. (ROLE_COLOR[m.role] or "ffffffff") .. (ROLE_LABEL[m.role] or m.role) .. "|r"),
         ROLE_RANK[m.role] or 9
 end
 
@@ -466,7 +566,7 @@ local function buildGuildRows()
         for _, e in ipairs(list) do
             out[#out + 1] = {
                 cols = {
-                    "    " .. colorClass(e.class, GL.Short(e.key)),
+                    classIcon(e.class) .. colorClass(e.class, GL.Short(e.key)),
                     colorClass(e.class, e.classLoc or className(e.class)),
                     e.roleText,
                     tostring(e.level or "?"),
@@ -569,7 +669,7 @@ local function buildGroupRows()
 
     local unknown = "|cff808080?|r"
     for _, e in ipairs(list) do
-        local name = colorClass(e.class, GL.Short(e.key))
+        local name = classIcon(e.class) .. colorClass(e.class, GL.Short(e.key))
         if not e.online then name = name .. " |cff808080(off)|r" end
 
         local saved = unknown
@@ -596,7 +696,7 @@ local function buildGroupRows()
                 name,
                 colorClass(e.class, className(e.class)),
                 e.level >= GL.RAID_LEVEL and tostring(e.level) or ("|cffff6060" .. e.level .. "|r"),
-                ROLE_LABEL[e.role] or unknown,
+                roleIcon(e.role) or ROLE_LABEL[e.role] or unknown,
                 e.ilvl and ((e.approx and "~" or "") .. e.ilvl) or unknown,
                 e.gs and (GL.GSBelowMin(e.gs) and ("|cffff4040" .. (e.gsApprox and "~" or "") .. e.gs .. " !|r")
                     or ((e.gsApprox and "~" or "") .. e.gs)) or unknown,
@@ -680,7 +780,7 @@ local function buildProfRows()
     for _, e in ipairs(list) do
         out[#out + 1] = {
             cols = {
-                "    " .. colorClass(e.m.class, GL.Short(e.key)),
+                classIcon(e.m.class) .. colorClass(e.m.class, GL.Short(e.key)),
                 colorClass(e.m.class, className(e.m.class)),
                 profText(e.m, "primary"),
                 profText(e.m, "secondary"),
@@ -775,13 +875,13 @@ function GL.UpdateBadges()
     else
         t.fs:SetText("Events")
     end
-    t:SetWidth(t.fs:GetStringWidth() + 40)
+    if t.SetTabWidth then t:SetTabWidth(t.fs:GetStringWidth() + 40) else t:SetWidth(t.fs:GetStringWidth() + 40) end
 
     local wt = tabs.whispers
     if wt then
         local p = GL.PendingWhispers and GL.PendingWhispers() or 0
         wt.fs:SetText(p > 0 and ("Whispers |cff40ff40(%d)|r"):format(p) or "Whispers")
-        wt:SetWidth(wt.fs:GetStringWidth() + 40)
+        if wt.SetTabWidth then wt:SetTabWidth(wt.fs:GetStringWidth() + 40) else wt:SetWidth(wt.fs:GetStringWidth() + 40) end
     end
 end
 
@@ -911,7 +1011,7 @@ local function buildWhisperRows()
         out[#out + 1] = {
             cols = {
                 "|cff808080" .. minutes(w.at) .. "|r",
-                w.class and colorClass(w.class, who) or who,
+                classIcon(w.class) .. (w.class and colorClass(w.class, who) or who),
                 info,
                 prefix .. msgs[#msgs].text,
             },
@@ -982,7 +1082,7 @@ local function buildPlayerRows()
         local class, role = GL.PlayerInfo(p)
         out[#out + 1] = {
             cols = {
-                "    " .. (class and colorClass(class, name) or name),
+                classIcon(class) .. (class and colorClass(class, name) or name),
                 class and colorClass(class, className(class)) or "|cff808080?|r",
                 (roleText({ role = role })),
                 p.level and tostring(p.level) or "",
@@ -1192,6 +1292,22 @@ local function toggleClassMenu()
     table.sort(list, function(a, b) return a.loc < b.loc end)
     table.insert(list, 1, { loc = "All classes" })
 
+    if classic then
+        local entries = {}
+        for _, e in ipairs(list) do
+            entries[#entries + 1] = {
+                label = e.file and (classIcon(e.file) .. colorClass(e.file, e.loc)) or e.loc,
+                selected = (e.file == guildClass),
+                onClick = function()
+                    guildClass = e.file
+                    updateGuildBar()
+                    render()
+                end,
+            }
+        end
+        if popupMenu(classBtn, entries) then return end
+    end
+
     for i, e in ipairs(list) do
         local it = getMenuItem(i)
         it.text:SetText(e.file and colorClass(e.file, e.loc) or e.loc)
@@ -1249,6 +1365,22 @@ local function toggleSavedMenu(anchor)
     table.sort(extra)
     for _, n in ipairs(extra) do list[#list + 1] = { name = n, label = n } end
 
+    if classic then
+        local entries = {}
+        for _, e in ipairs(list) do
+            entries[#entries + 1] = {
+                label = e.label,
+                selected = (e.name == guildSaved),
+                onClick = function()
+                    guildSaved = e.name
+                    updateGuildBar()
+                    render()
+                end,
+            }
+        end
+        if popupMenu(anchor, entries) then return end
+    end
+
     for i, e in ipairs(list) do
         local it = savedMenuItem(i)
         it.text:SetText(e.label == guildSaved and ("|cff40ff40" .. e.label .. "|r") or e.label)
@@ -1271,7 +1403,7 @@ local PAGES = {
     guild = { "Guild roster", "Who has the add-on, their level and attunement. Click a column to sort." },
     group = { "Group", "Your party or raid, with add-on data and inspected item level." },
     professions = { "Professions", "Professions and skill levels of everyone running the add-on. Green = maxed." },
-    raid = { "Raid manager", "Plan raid groups, loot rules and the auto-reply. Click a player, then another slot, to swap." },
+    raid = { "Raid manager", "Plan raid groups, loot rules and the auto-reply. Click a player, then another slot, to swap. Right-click for assist and tank roles." },
     players = { "Players", "Your private player book: rate people you grouped with and keep auto-invite / auto-decline lists. Only stored on your computer." },
     whispers = { "Whispers", "One line per player, newest first. + unfolds the conversation, Locate shows where they are." },
     info = { "Info", "Add-on status, commands and where to get updates." },
@@ -1387,7 +1519,7 @@ local function buildInfoTab()
     infoHeading("Updates and support", 0, -404, 640)
     local urlLabel = infoText(0, -434, 640, "GameFontDisableSmall")
     urlLabel:SetText("Download the latest version, read the release notes or report a bug here (Ctrl+C to copy):")
-    local urlBox = CreateFrame("EditBox", nil, ic, "BackdropTemplate")
+    local urlBox = newEditBox(ic)
     urlBox:SetSize(420, 24)
     urlBox:SetPoint("TOPLEFT", 0, -454)
     flatBackdrop(urlBox, { 0.04, 0.035, 0.03, 1 }, T.line)
@@ -1412,6 +1544,11 @@ local function buildInfoTab()
     infoButton("Share", 0, 90, function() GL.ShowShare() end)
     infoButton("Run diagnostics", 100, 130, function() SlashCmdList.GUILDLOCKOUTS("debug") end)
     infoButton("Reset cached data", 240, 150, function() StaticPopup_Show("GUILDLOCKOUTS_RESET") end)
+    -- Look: flat (default) or the game's classic artwork. Applies after a reload.
+    infoButton("Look: " .. (classic and "Classic" or "Flat"), 400, 130, function()
+        GL.db.classic = not GL.db.classic
+        StaticPopup_Show("GUILDLOCKOUTS_LOOK", GL.db.classic and "Classic" or "Flat")
+    end)
 end
 
 local function buildRaidTab(raidSideText)
@@ -1422,7 +1559,7 @@ local function buildRaidTab(raidSideText)
     raidPanel:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -28, BOTTOM_H + 6)
     raidPanel:Hide()
     local rc = CreateFrame("Frame", nil, raidPanel)
-    rc:SetSize(640, 506)
+    rc:SetSize(640, 552)
     raidPanel:SetScrollChild(rc)
 
     local function rHeading(text, y)
@@ -1448,7 +1585,7 @@ local function buildRaidTab(raidSideText)
         return b
     end
     local function rEdit(x, y, w)
-        local e = CreateFrame("EditBox", nil, rc, "BackdropTemplate")
+        local e = newEditBox(rc)
         e:SetSize(w, 24)
         e:SetPoint("TOPLEFT", x, y)
         flatBackdrop(e, { 0.04, 0.035, 0.03, 1 }, T.line)
@@ -1465,6 +1602,29 @@ local function buildRaidTab(raidSideText)
     -- controls
     rHeading("Raid controls", 0)
     local managerBtn = rButton("Raid manager: OFF", 0, -28, 140)
+    -- Solid green when ON, solid red when OFF, so the state is clear at a glance.
+    function managerBtn:Paint(hover)
+        local on = GL.RaidDB().on
+        local k = hover and 1.25 or 1
+        if classic then
+            local r, g, bl = 1, 0.4, 0.4
+            if on then r, g, bl = 0.45, 1, 0.45 end
+            for _, part in ipairs({ "Left", "Middle", "Center", "Right" }) do
+                if self[part] then self[part]:SetVertexColor(r, g, bl) end
+            end
+            local t = self:GetNormalTexture()
+            if t then t:SetVertexColor(r, g, bl) end
+            return
+        end
+        if on then
+            self:SetBackdropColor(0.10 * k, 0.38 * k, 0.12 * k, 1)
+            self:SetBackdropBorderColor(0.35, 0.95, 0.35, 1)
+        else
+            self:SetBackdropColor(0.45 * k, 0.09 * k, 0.09 * k, 1)
+            self:SetBackdropBorderColor(0.95, 0.30, 0.30, 1)
+        end
+    end
+    managerBtn:SetNormalFontObject("GameFontHighlightSmall")
     local lootBtn = rButton("Send loot rules", 148, -28, 118)
     local fillBtn = rButton("Auto-fill", 274, -28, 80)
     local applyBtn = rButton("Apply groups", 362, -28, 120)
@@ -1475,7 +1635,55 @@ local function buildRaidTab(raidSideText)
     local nameBox = rEdit(70, -62, 150)
     nameBox:SetMaxLetters(30)
     local saveBtn = rButton("Save", 228, -62, 60)
-    local loadBtn = rButton("Load...", 296, -62, 80)
+    -- Which setup is loaded (and whether it was changed), to the right of the template list.
+    local setupInfo = rLabel("", 478, -66, "GameFontHighlightSmall")
+    setupInfo:SetWidth(162)
+    setupInfo:SetJustifyH("LEFT")
+    setupInfo:SetWordWrap(true)
+    -- Content of the template menu: common setups first, then your own saved templates.
+    local function fillTemplateMenu(root)
+        root:CreateTitle("Common setups")
+        for _, d in ipairs(GL.DEFAULT_TEMPLATES) do
+            root:CreateButton(d.name, function() GL.RaidLoadDefault(d) end)
+        end
+        root:CreateDivider()
+        root:CreateTitle("My templates")
+        local names = GL.RaidTemplateNames()
+        if #names == 0 then
+            root:CreateButton("|cff808080None saved yet (type a name, press Save)|r", function() end)
+            return
+        end
+        for _, name in ipairs(names) do
+            root:CreateButton(name, function()
+                nameBox:SetText(name)
+                GL.RaidLoadTemplate(name)
+            end)
+        end
+        root:CreateDivider()
+        local del = root:CreateButton("|cffff6060Delete template|r")
+        for _, name in ipairs(names) do
+            del:CreateButton(name, function() GL.RaidDeleteTemplate(name) end)
+        end
+    end
+
+    -- A real drop-down (arrow, "Load template" as its caption). Classic look: the client's own
+    -- drop-down; flat look: a button with an arrow that opens the same list.
+    local loadBtn
+    if classic then
+        local okDd, dd = pcall(function()
+            local d = CreateFrame("DropdownButton", nil, rc, "WowStyle1DropdownTemplate")
+            d:SetPoint("TOPLEFT", 296, -62)
+            d:SetSize(170, 24)
+            d:SetDefaultText("Load template")
+            d:SetupMenu(function(_, root) fillTemplateMenu(root) end)
+            return d
+        end)
+        if okDd then loadBtn = dd; loadBtn.isDropdown = true end
+    end
+    if not loadBtn then
+        loadBtn = rButton("Load template", 296, -62, 150)
+        dropdownArrow(loadBtn)
+    end
 
     -- settings
     rHeading("Raid settings", -96)
@@ -1499,31 +1707,64 @@ local function buildRaidTab(raidSideText)
     checkbox(370, "Loot council", "lc")
 
     rLabel("Raid size", 0, -159)
-    local sizeBtn = rButton("Auto", 100, -154, 80)
-    local function stepper(x, w, key, label, tip)
-        local b = rButton(label, x, -154, w)
-        b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-        b:SetScript("OnClick", function(_, btn)
-            local r = GL.RaidDB()
-            local v = (r[key] or 0) + (btn == "RightButton" and -0.5 or 0.5)
-            r[key] = math.max(0, math.min(5, v))
-            GL.RefreshRaid()
-        end)
-        b:HookScript("OnEnter", function(self)
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            GameTooltip:AddLine(tip, 1, 0.82, 0.1)
-            GameTooltip:AddLine("Left click: +0.5   Right click: -0.5", 1, 1, 1)
-            GameTooltip:AddLine("Used for the sidebar counts, %wanted% and the auto-reply.", 0.7, 0.7, 0.7, true)
-            GameTooltip:Show()
-        end)
-        b:HookScript("OnLeave", function() GameTooltip:Hide() end)
-        return b
+    -- Drop-downs: raid size and how many tanks, healers and damage dealers you want.
+    -- Classic look: the client's own drop-down. Flat look: a button with an arrow that opens the client's menu.
+    local dropdowns = {}
+    local function makeDropdown(x, y, w, entries, isSelected, onPick, textOf)
+        local function fill(root)
+            pcall(function() root:SetScrollMode(20 * 12) end) -- long lists scroll
+            for _, e in ipairs(entries()) do
+                root:CreateRadio(e.label, function() return isSelected(e.value) end, function() onPick(e.value) end)
+            end
+        end
+        local d
+        if classic then
+            local ok, dd = pcall(function()
+                local f = CreateFrame("DropdownButton", nil, rc, "WowStyle1DropdownTemplate")
+                f:SetPoint("TOPLEFT", x, y)
+                f:SetSize(w, 24)
+                f:SetupMenu(function(_, root) fill(root) end)
+                return f
+            end)
+            if ok then d = dd; d.isDropdown = true end
+        end
+        if not d then
+            d = rButton("", x, y, w)
+            dropdownArrow(d)
+            d:SetScript("OnClick", function(self)
+                if MenuUtil and MenuUtil.CreateContextMenu then
+                    pcall(MenuUtil.CreateContextMenu, self, function(_, root) fill(root) end)
+                end
+            end)
+        end
+        dropdowns[#dropdowns + 1] = { frame = d, textOf = textOf }
+        return d
     end
-    local tanksBtn = stepper(190, 140, "tanks5", "Tanks per 5: 0.5", "Tanks wanted per 5 players")
-    local healBtn = stepper(336, 150, "heal5", "Healers per 5: 1", "Healers wanted per 5 players")
+    local function countEntries()
+        local list = {}
+        for i = 0, 40 do list[#list + 1] = { label = tostring(i), value = i } end
+        return list
+    end
+    local function sizeEntries()
+        local list = {}
+        for _, v in ipairs(GL.RAID_SIZES) do list[#list + 1] = { label = tostring(v), value = v } end
+        return list
+    end
+    local function setField(key) return function(v) GL.RaidDB()[key] = v; GL.RefreshRaid() end end
+    local function isField(key) return function(v) return GL.RaidDB()[key] == v end end
+    local function textField(key) return function() return tostring(GL.RaidDB()[key]) end end
 
-    rLabel("Min GS", 496, -159)
-    local minBox = rEdit(546, -154, 70)
+    rLabel("Raid size", 0, -159)
+    makeDropdown(100, -154, 84, sizeEntries, isField("size"), setField("size"), textField("size"))
+    rLabel((roleIcon("TANK", 20) or "") .. " Tanks", 200, -159)
+    makeDropdown(268, -154, 64, countEntries, isField("wantTanks"), setField("wantTanks"), textField("wantTanks"))
+    rLabel((roleIcon("HEALER", 20) or "") .. " Healers", 342, -159)
+    makeDropdown(420, -154, 64, countEntries, isField("wantHealers"), setField("wantHealers"), textField("wantHealers"))
+    rLabel((roleIcon("DPS", 20) or "") .. " Damage", 494, -159)
+    makeDropdown(566, -154, 64, countEntries, isField("wantDps"), setField("wantDps"), textField("wantDps"))
+
+    rLabel("Min GS", 506, -129)
+    local minBox = rEdit(560, -122, 70)
     minBox:SetNumeric(true)
     minBox:SetMaxLetters(5)
     minBox:SetScript("OnTextChanged", function(self, user)
@@ -1567,6 +1808,27 @@ local function buildRaidTab(raidSideText)
     local function spotButton(x, y, w, kind, id, label)
         local b = rButton(label, x, y, w)
         b.kind, b.id, b.label = kind, id, label
+        -- A filled spot is solid red, like Raid manager OFF; an open one keeps the normal button look.
+        local normalPaint = b.Paint
+        function b:Paint(hover)
+            local rr = GL.RaidDB()
+            local isClosed = (self.kind == "class" and rr.closed or rr.closedRoles)[self.id]
+            if classic then
+                local cr, cg, cb = 1, 1, 1
+                if isClosed then cr, cg, cb = 1, 0.35, 0.35 end
+                for _, part in ipairs({ "Left", "Middle", "Center", "Right" }) do
+                    if self[part] then self[part]:SetVertexColor(cr, cg, cb) end
+                end
+                return
+            end
+            if isClosed then
+                local k = hover and 1.25 or 1
+                self:SetBackdropColor(0.45 * k, 0.09 * k, 0.09 * k, 1)
+                self:SetBackdropBorderColor(0.95, 0.30, 0.30, 1)
+            else
+                normalPaint(self, hover)
+            end
+        end
         b:SetScript("OnClick", function()
             local r = GL.RaidDB()
             local t = kind == "class" and r.closed or r.closedRoles
@@ -1597,17 +1859,21 @@ local function buildRaidTab(raidSideText)
 
     rHeading("Raid groups", -310)
     local status = rLabel("", 0, -338, "GameFontDisableSmall")
-    local ROLE_TAG = { TANK = "|cff5aa0ffT|r", HEALER = "|cff40ff40H|r", DPS = "|cffff6060D|r" }
+    local ROLE_TAG = {
+        TANK = roleIcon("TANK", 18) or "|cff5aa0ffT|r",
+        HEALER = roleIcon("HEALER", 18) or "|cff40ff40H|r",
+        DPS = roleIcon("DPS", 18) or "|cffff6060D|r",
+    }
     local cells, selSlot = {}, nil
     local glabels, gfoots = {}, {}
     for g = 1, 8 do
         glabels[g] = rLabel("Group " .. g, (g - 1) * 80, -354, "GameFontDisableSmall")
-        gfoots[g] = rLabel("", (g - 1) * 80, -480, "GameFontDisableSmall")
+        gfoots[g] = rLabel("", (g - 1) * 80, -524, "GameFontDisableSmall")
         for i = 1, 5 do
             local slot = (g - 1) * 5 + i
             local c = CreateFrame("Button", nil, rc, "BackdropTemplate")
-            c:SetSize(77, 20)
-            c:SetPoint("TOPLEFT", (g - 1) * 80, -368 - (i - 1) * 22)
+            c:SetSize(77, 28)
+            c:SetPoint("TOPLEFT", (g - 1) * 80, -368 - (i - 1) * 30)
             c:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
             c.fs = c:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             c.fs:SetPoint("LEFT", 4, 0)
@@ -1618,7 +1884,14 @@ local function buildRaidTab(raidSideText)
             c.gsFs:SetPoint("RIGHT", -4, 0)
             c.gsFs:SetJustifyH("RIGHT")
             c.slot, c.g, c.i = slot, g, i
-            c:SetScript("OnClick", function()
+            c:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+            c:SetScript("OnClick", function(self, btn)
+                if btn == "RightButton" then
+                    -- Like the game's raid panel: assist, main tank, leader, loot master...
+                    local k = GL.RaidDB().plan[slot]
+                    if k then GL.RaidMemberMenu(self, k) end
+                    return
+                end
                 if not selSlot then
                     if GL.RaidDB().plan[slot] then selSlot = slot end
                 elseif selSlot == slot then
@@ -1638,6 +1911,7 @@ local function buildRaidTab(raidSideText)
                         self.info.ilvl and (", ilvl " .. self.info.ilvl) or "",
                         self.info.gs and (", GS " .. self.info.gs) or ""), 1, 1, 1)
                     GameTooltip:AddLine("Currently in group " .. self.info.subgroup, 0.7, 0.7, 0.7)
+                    GameTooltip:AddLine("Right-click: assistant, main tank, main assist, leader, loot master", 0.6, 0.8, 1)
                 else
                     GameTooltip:AddLine("Not in your group right now", 0.7, 0.7, 0.7)
                 end
@@ -1659,12 +1933,12 @@ local function buildRaidTab(raidSideText)
             glabels[g]:ClearAllPoints()
             glabels[g]:SetPoint("TOPLEFT", (g - 1) * colW, -354)
             gfoots[g]:ClearAllPoints()
-            gfoots[g]:SetPoint("TOPLEFT", (g - 1) * colW, -480)
+            gfoots[g]:SetPoint("TOPLEFT", (g - 1) * colW, -524)
         end
         for _, c in pairs(cells) do
-            c:SetSize(colW - 3, 20)
+            c:SetSize(colW - 3, 28)
             c:ClearAllPoints()
-            c:SetPoint("TOPLEFT", (c.g - 1) * colW, -368 - (c.i - 1) * 22)
+            c:SetPoint("TOPLEFT", (c.g - 1) * colW, -368 - (c.i - 1) * 30)
             c.fs:SetWidth(colW - 3 - 8 - (showGS and 34 or 0))
             c.gsFs:SetShown(showGS)
         end
@@ -1680,6 +1954,9 @@ local function buildRaidTab(raidSideText)
     raidPanel.tmenu = tmenu
     local function showTemplates()
         if tmenu:IsShown() then tmenu:Hide() return end
+        if MenuUtil and MenuUtil.CreateContextMenu then
+            if pcall(MenuUtil.CreateContextMenu, loadBtn, function(_, root) fillTemplateMenu(root) end) then return end
+        end
         local names = GL.RaidTemplateNames()
         if #names == 0 then
             GL.Print("No templates saved yet. Type a name and press Save.")
@@ -1746,15 +2023,7 @@ local function buildRaidTab(raidSideText)
     saveBtn:SetScript("OnClick", function()
         if GL.RaidSaveTemplate(nameBox:GetText()) then nameBox:ClearFocus() end
     end)
-    loadBtn:SetScript("OnClick", showTemplates)
-    sizeBtn:SetScript("OnClick", function()
-        local r = GL.RaidDB()
-        local list = GL.RAID_SIZES
-        for i, v in ipairs(list) do
-            if v == r.size then r.size = list[i % #list + 1] break end
-        end
-        GL.RefreshRaid()
-    end)
+    if not loadBtn.isDropdown then loadBtn:SetScript("OnClick", showTemplates) end
     replyBox:SetScript("OnTextChanged", function(self, user)
         if user then GL.RaidDB().reply = self:GetText() end
     end)
@@ -1764,24 +2033,36 @@ local function buildRaidTab(raidSideText)
         local r = GL.RaidDB()
         local ms, by = GL.RaidSyncPlan()
         managerBtn:SetText("Raid manager: " .. (r.on and "ON" or "OFF"))
-        managerBtn:SetActive(r.on)
+        managerBtn:Paint(managerBtn:IsMouseOver())
         for _, cb in ipairs(checks) do cb:SetChecked(r[cb.key]) end
-        sizeBtn:SetText(tostring(r.size))
-        tanksBtn:SetText("Tanks per 5: " .. r.tanks5)
-        healBtn:SetText("Healers per 5: " .. r.heal5)
+        local act = GL.RaidActiveInfo()
+        if act then
+            setupInfo:SetText(("|cffffd100Setup:|r %s%s|n|cffb0b0b0%d tanks, %d healers, %d damage|r"):format(
+                act.name, act.changed and " |cffffa040(changed)|r" or "", r.wantTanks, r.wantHealers, r.wantDps))
+        else
+            setupInfo:SetText("|cff808080No setup loaded. Pick one from the list.|r")
+        end
+        for _, d in ipairs(dropdowns) do
+            if d.frame.isDropdown then
+                if d.frame.GenerateMenu then pcall(d.frame.GenerateMenu, d.frame) end
+            else
+                d.frame:SetText(d.textOf())
+            end
+        end
         if not replyBox:HasFocus() then replyBox:SetText(r.reply or "") end
         if not minBox:HasFocus() then minBox:SetText((r.minGS or 0) > 0 and tostring(r.minGS) or "") end
         if not closedBox:HasFocus() then closedBox:SetText(r.closedReply or "") end
         for _, b in ipairs(spotBtns) do
             local closed = (b.kind == "class" and r.closed or r.closedRoles)[b.id]
+            local icon = b.kind == "class" and classIcon(b.id, 18) or ((roleIcon(b.id, 18) or "") .. (roleIcon(b.id, 18) and " " or ""))
             if closed then
-                b:SetText("|cffff6060x|r |cff808080" .. b.label .. "|r")
+                b:SetText(icon .. "|cffffffff" .. b.label .. "|r")
             elseif b.kind == "class" then
-                b:SetText(colorClass(b.id, b.label))
+                b:SetText(icon .. colorClass(b.id, b.label))
             else
-                b:SetText(b.label)
+                b:SetText(icon .. b.label)
             end
-            b:SetActive(closed and true or false)
+            b:Paint(b:IsMouseOver())
         end
 
         local inRaid = IsInRaid()
@@ -1813,7 +2094,7 @@ local function buildRaidTab(raidSideText)
                 c.fs:SetText("")
                 c:SetBackdropColor(0, 0, 0, 0.30)
             elseif m then
-                c.fs:SetText((ROLE_TAG[m.role] or ROLE_TAG.DPS) .. " " .. colorClass(m.class, GL.Short(key))
+                c.fs:SetText(GL.RaidMarks(m) .. (ROLE_TAG[m.role] or ROLE_TAG.DPS) .. " " .. classIcon(m.class, 24) .. colorClass(m.class, GL.Short(key))
                     .. (low and " |cffff4040!|r" or ""))
                 if inRaid and m.subgroup ~= g then c:SetBackdropColor(0.45, 0.27, 0.05, 0.9) else c:SetBackdropColor(1, 1, 1, 0.08) end
             else
@@ -1844,23 +2125,62 @@ local function buildRaidTab(raidSideText)
             gfoots[g]:SetText(gN[g] and ("Avg GS |cffffd21a%d|r"):format(math.floor(gSum[g] / gN[g] + 0.5)) or "")
         end
 
+        -- Left panel: plain labels (gold) and values (white), grouped under short headings.
         local size = GL.RaidTargetSize(#ms)
-        local wantT, wantH = GL.RaidTargets(size)
-        raidSideText:SetText(table.concat({
-            ("Players: %d / %d"):format(#ms, size),
-            ("Tanks: %d / %d"):format(tanks, wantT),
-            ("Healers: %d / %d"):format(healers, wantH),
-            ("Damage: %d"):format(dps),
-            "",
-            "Avg ilvl: " .. (iN > 0 and math.floor(iSum / iN + 0.5) or "?"),
-            "Avg GS: " .. (tN > 0 and math.floor(tSum / tN + 0.5) or "?"),
-            ((r.minGS or 0) > 0) and ("Under min GS: |cffff6060" .. underMinN .. "|r") or "",
-            "",
-            "Loot: " .. GL.RaidLootText(),
-            "",
-            "Need: " .. GL.RaidWanted(),
-            "Filled: " .. GL.RaidClosedText(),
-        }, "\n"))
+        local wantT, wantH, wantD = GL.RaidTargets(size)
+        local need = GL.RaidNeeds()
+        local GOLD, GREEN, ORANGE, RED, WHITE = "|cffffd100", "|cff40ff40", "|cffffa040", "|cffff6060", "|cffffffff"
+        local function row(label, value) return GOLD .. label .. "|r  " .. value .. "|r" end
+        local function ic(role) return (roleIcon(role, 20) or "") .. " " end
+        local function ratio(have, want)
+            return ((have >= want) and GREEN or ORANGE) .. have .. "|r" .. WHITE .. " / " .. want .. "|r"
+        end
+        local L = {}
+        if not IsInGroup() then
+            L[#L + 1] = "|cff808080Not in a group yet.|r"
+        end
+        L[#L + 1] = row("Raid manager:", r.on and (GREEN .. "ON") or (RED .. "OFF"))
+        L[#L + 1] = row("Members:", ((#ms >= size) and GREEN or WHITE) .. #ms .. "|r" .. WHITE .. " / " .. size)
+        L[#L + 1] = ""
+        L[#L + 1] = GOLD .. "Roles|r"
+        L[#L + 1] = ic("TANK") .. WHITE .. "Tanks|r  " .. ratio(tanks, wantT)
+        L[#L + 1] = ic("HEALER") .. WHITE .. "Healers|r  " .. ratio(healers, wantH)
+        L[#L + 1] = ic("DPS") .. WHITE .. "Damage|r  " .. ratio(dps, wantD)
+        L[#L + 1] = ""
+        L[#L + 1] = GOLD .. "Gear|r"
+        L[#L + 1] = row("Avg ilvl:", WHITE .. (iN > 0 and math.floor(iSum / iN + 0.5) or "?"))
+        L[#L + 1] = row("Avg GS:", WHITE .. (tN > 0 and math.floor(tSum / tN + 0.5) or "?"))
+        if (r.minGS or 0) > 0 then
+            L[#L + 1] = row("Under " .. r.minGS .. ":", ((underMinN > 0) and RED or GREEN) .. underMinN)
+        end
+        L[#L + 1] = ""
+        L[#L + 1] = GOLD .. "Loot|r"
+        L[#L + 1] = WHITE .. GL.RaidLootText() .. "|r"
+        L[#L + 1] = ""
+        L[#L + 1] = GOLD .. "Still needed|r"
+        if need.total == 0 then
+            L[#L + 1] = GREEN .. "Nobody, the raid is full|r"
+        else
+            if need.tank > 0 then L[#L + 1] = ic("TANK") .. WHITE .. need.tank .. " tank" .. (need.tank > 1 and "s" or "") .. "|r" end
+            if need.healer > 0 then L[#L + 1] = ic("HEALER") .. WHITE .. need.healer .. " healer" .. (need.healer > 1 and "s" or "") .. "|r" end
+            if need.dps > 0 then L[#L + 1] = ic("DPS") .. WHITE .. need.dps .. " damage|r" end
+        end
+        -- Spots switched off under Open spots, with their icons.
+        local closed = {}
+        for _, c in ipairs(GL.RAID_CLASSES) do
+            if r.closed[c] then closed[#closed + 1] = classIcon(c, 20) .. colorClass(c, GL.ClassName(c)) end
+        end
+        for _, role in ipairs(GL.RAID_ROLES) do
+            if r.closedRoles[role] then closed[#closed + 1] = ic(role) .. WHITE .. ({ TANK = "Tank", HEALER = "Healer", DPS = "DPS" })[role] .. "|r" end
+        end
+        L[#L + 1] = ""
+        L[#L + 1] = GOLD .. "Filled spots|r"
+        if #closed == 0 then
+            L[#L + 1] = "|cff808080none|r"
+        else
+            for _, c in ipairs(closed) do L[#L + 1] = c end
+        end
+        raidSideText:SetText(table.concat(L, "\n"))
     end
     end
 
@@ -1874,7 +2194,7 @@ local function buildPlayersSide(panel, navGroup, caption)
               { "decline", "Auto-decline" }, { "recent", "Recent, not rated" } },
             function(k) playerView = k end)
         caption(pp, "ADD BY NAME", -176)
-        local box = CreateFrame("EditBox", nil, pp, "BackdropTemplate")
+        local box = newEditBox(pp)
         box:SetSize(SIDE_W - 24, 24)
         box:SetPoint("TOPLEFT", 12, -194)
         flatBackdrop(box, { 0.04, 0.035, 0.03, 1 }, T.line)
@@ -2014,7 +2334,7 @@ local function buildPlayersSide(panel, navGroup, caption)
                 dlg.info:SetPoint("TOPLEFT", 16, -46)
                 dlg.info:SetWidth(488)
                 dlg.info:SetJustifyH("LEFT")
-                dlg.box = CreateFrame("EditBox", nil, dlg, "BackdropTemplate")
+                dlg.box = newEditBox(dlg)
                 dlg.box:SetSize(488, 26)
                 dlg.box:SetPoint("TOPLEFT", 16, -104)
                 flatBackdrop(dlg.box, { 0.04, 0.035, 0.03, 1 }, T.line)
@@ -2082,7 +2402,196 @@ local function buildPlayersSide(panel, navGroup, caption)
 
 end
 
+local function buildWhispersSide(panel, navGroup, caption)
+    do
+        local wp = panel("whispers")
+        navGroup(wp, "whispers", "SHOW",
+            { { "requests", "Requests" }, { "pending", "Not answered" }, { "all", "All whispers" } },
+            function(k) whisperView = k end)
+        -- Decline reply: a wide bar above the list, so it is easy to read and edit.
+        whisperBar = CreateFrame("Frame", nil, frame)
+        whisperBar:SetHeight(24)
+        whisperBar:SetPoint("TOPLEFT", frame, "TOPLEFT", SIDE_W + 12, -(HEADER_H + TAB_H + 54))
+        whisperBar:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -28, -(HEADER_H + TAB_H + 54))
+        whisperBar:Hide()
+        local lbl = whisperBar:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        lbl:SetPoint("LEFT", 0, 0)
+        lbl:SetText("Decline reply")
+        local box = newEditBox(whisperBar)
+        box:SetPoint("TOPLEFT", 100, 0)
+        box:SetPoint("BOTTOMRIGHT", 0, 0)
+        flatBackdrop(box, { 0.04, 0.035, 0.03, 1 }, T.line)
+        box:SetFontObject("GameFontHighlightSmall")
+        box:SetTextInsets(8, 8, 0, 0)
+        box:SetAutoFocus(false)
+        box:SetMaxLetters(200)
+        local ph = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        ph:SetPoint("LEFT", 8, 0)
+        ph:SetText("Whispered to the player when you press Decline. Leave empty to decline silently.")
+        local function syncPh() ph:SetShown(box:GetText() == "") end
+        box:SetScript("OnEscapePressed", box.ClearFocus)
+        box:SetScript("OnEnterPressed", box.ClearFocus)
+        box:SetScript("OnEditFocusGained", function(self) self:SetBackdropBorderColor(unpack(T.gold)) end)
+        box:SetScript("OnEditFocusLost", function(self) self:SetBackdropBorderColor(unpack(T.line)) end)
+        box:SetScript("OnTextChanged", function(self, user)
+            if user then GL.RaidDB().declineReply = self:GetText() end
+            syncPh()
+        end)
+        whisperBar:SetScript("OnShow", function()
+            if not box:HasFocus() then box:SetText(GL.RaidDB().declineReply or "") end
+            syncPh()
+        end)
+        local clear = flatButton(wp)
+        clear:SetSize(SIDE_W - 24, 22)
+        clear:SetPoint("TOPLEFT", 12, -130)
+        clear:SetText("Clear list")
+        clear:SetScript("OnClick", function() GL.WhisperClear() end)
+    end
+
+end
+
+local function buildGuildSide(panel, caption)
+    -- Guild filters
+    local gp = panel("guild")
+    caption(gp, "FILTERS", -14)
+    levelCheck = CreateFrame("CheckButton", nil, gp, "UICheckButtonTemplate")
+    levelCheck:SetSize(24, 24)
+    levelCheck:SetPoint("TOPLEFT", 6, -30)
+    levelCheck:SetScript("OnClick", function(self)
+        guildLevelOnly = self:GetChecked() and true or false
+        render()
+    end)
+    levelLabel = gp:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    levelLabel:SetPoint("LEFT", levelCheck, "RIGHT", 2, 0)
+    levelLabel:SetText("Level " .. GL.RAID_LEVEL .. "+ only")
+
+    local offlineCheck = CreateFrame("CheckButton", nil, gp, "UICheckButtonTemplate")
+    offlineCheck:SetSize(24, 24)
+    offlineCheck:SetPoint("TOPLEFT", 6, -54)
+    offlineCheck:SetScript("OnClick", function(self)
+        guildHideOffline = self:GetChecked() and true or false
+        render()
+    end)
+    local offlineLabel = gp:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    offlineLabel:SetPoint("LEFT", offlineCheck, "RIGHT", 2, 0)
+    offlineLabel:SetText("Hide offline")
+
+    caption(gp, "CLASS", -92)
+    classBtn = flatButton(gp)
+    dropdownArrow(classBtn)
+    classBtn:SetSize(146, 22)
+    classBtn:SetPoint("TOPLEFT", 12, -108)
+    classBtn:SetScript("OnClick", toggleClassMenu)
+
+    caption(gp, "SAVED TO", -142)
+    savedBtn = flatButton(gp)
+    dropdownArrow(savedBtn)
+    savedBtn:SetSize(146, 22)
+    savedBtn:SetPoint("TOPLEFT", 12, -158)
+    savedBtn:SetScript("OnClick", function() toggleSavedMenu(savedBtn) end)
+
+    caption(gp, "ATTUNED", -192)
+    local attuneDefs = { { nil, "Any" } }
+    for _, a in ipairs(GL.ATTUNEMENTS) do attuneDefs[#attuneDefs + 1] = { a.id, a.label, a.pending } end
+    for i, def in ipairs(attuneDefs) do
+        local it = navItem(gp, def[2], -210 - (i - 1) * 26, function()
+            guildAttune = def[1]
+            updateGuildBar()
+            render()
+        end)
+        it.attuneId = def[1]
+        if def[3] then it:SetLocked("soon") end
+        attuneItems[#attuneItems + 1] = it
+    end
+
+    -- Group legend
+    local pp = panel("group")
+    caption(pp, "SAVED TO", -14)
+    groupSavedBtn = flatButton(pp)
+    dropdownArrow(groupSavedBtn)
+    groupSavedBtn:SetSize(146, 22)
+    groupSavedBtn:SetPoint("TOPLEFT", 12, -30)
+    groupSavedBtn:SetScript("OnClick", function() toggleSavedMenu(groupSavedBtn) end)
+
+    caption(pp, "LEGEND", -72)
+    local legend = pp:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    legend:SetPoint("TOPLEFT", 12, -92)
+    legend:SetWidth(148)
+    legend:SetJustifyH("LEFT")
+    legend:SetText("|cff808080?|r  No add-on: lockouts and attunement are unknown.\n\n"
+        .. "|cffffffff~|r  Item level estimated by inspecting; needs range.\n\n"
+        .. "|cffff6060Red level|r  Below " .. GL.RAID_LEVEL .. ".\n\n"
+        .. "|cffff6060SAVED|r / |cff40ff40free|r  Pick a raid under Saved to.")
+end
+
+local function buildProfessionsSide(panel, caption)
+    -- Professions filter
+    local prp = panel("professions")
+    caption(prp, "PROFESSION", -14)
+    local profDefs = { { nil, "Any" } }
+    for _, n in ipairs(GL.PRIMARY_PROFS) do profDefs[#profDefs + 1] = { n, n } end
+    for i, def in ipairs(profDefs) do
+        local it = navItem(prp, def[2], -32 - (i - 1) * 24, function()
+            profFilter = def[1]
+            for _, o in ipairs(profItems) do o:SetActive(o.profName == profFilter) end
+            render()
+        end)
+        it.profName = def[1]
+        it:SetActive(def[1] == profFilter)
+        profItems[#profItems + 1] = it
+    end
+end
+
+-- Classic look: the game's own tab strip (the same one the LFG window uses), standing on the tab bar.
+-- Returns false when this client lacks it, so the flat tabs are used instead.
+local function buildClassicTabs(tabBar)
+    if not (TabSystemMixin and TabSystemOwnerMixin) then return false end
+    local ok = pcall(function()
+        local ts = CreateFrame("Frame", nil, tabBar, "TabSystemTemplate")
+        ts.tabTemplate = "TabSystemTopButtonTemplate" -- the top-facing variant
+        TabSystemMixin.OnLoad(ts)
+        ts:SetPoint("BOTTOMLEFT", tabBar, "BOTTOMLEFT", 10, 0)
+
+        local owner = CreateFrame("Frame", nil, tabBar)
+        Mixin(owner, TabSystemOwnerMixin)
+        TabSystemOwnerMixin.OnLoad(owner)
+        local modeByID, idByMode, selected = {}, {}, nil
+        local orig = owner.SetTab
+        owner.SetTab = function(self, id, ...)
+            orig(self, id, ...)
+            local m = modeByID[id]
+            if m and m ~= mode then
+                selected = id
+                setMode(m)
+            end
+        end
+        owner:SetTabSystem(ts)
+
+        for _, def in ipairs(TAB_ORDER) do
+            local id = owner:AddNamedTab(def[2])
+            modeByID[id], idByMode[def[1]] = def[1], id
+            local b = owner:GetTabButton(id)
+            b.fs = b.Text
+            -- layoutForMode() calls this on every tab; only the chosen one acts.
+            function b:SetActive(on)
+                if on and selected ~= id then
+                    selected = id
+                    owner:SetTab(id)
+                end
+            end
+            tabs[def[1]] = b
+            local needed = b.Text:GetStringWidth() + 20
+            if b.SetTabWidth and b:GetWidth() < needed then b:SetTabWidth(needed) end
+        end
+        selected = idByMode[mode]
+        owner:SetTab(selected)
+    end)
+    return ok
+end
+
 local function build()
+    classic = GL.db and GL.db.classic and true or false
+    INSET = classic and 5 or 1
     frame = CreateFrame("Frame", "GuildLockoutsFrame", UIParent, "BackdropTemplate")
     local size = GL.db and GL.db.size
     frame:SetSize(math.max(size and size[1] or 900, 860), math.max(size and size[2] or 540, 420))
@@ -2094,7 +2603,16 @@ local function build()
         frame:SetMinResize(860, 420)
     end
     frame:SetFrameStrata("HIGH")
-    flatBackdrop(frame, T.bg, T.line)
+    if classic then
+        frame:SetBackdrop({
+            bgFile = WHITE, edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true, tileSize = 16, edgeSize = 16, insets = { left = 4, right = 4, top = 4, bottom = 4 },
+        })
+        frame:SetBackdropColor(0.045, 0.04, 0.04, 0.98) -- solid dark, readable over the game world
+        frame:SetBackdropBorderColor(0.9, 0.8, 0.5, 1)
+    else
+        flatBackdrop(frame, T.bg, T.line)
+    end
     frame:SetMovable(true)
     frame:EnableMouse(true)
     frame:SetClampedToScreen(true)
@@ -2106,9 +2624,9 @@ local function build()
 
     ---------------------------------------------------------------- header
     local header = CreateFrame("Frame", nil, frame, "BackdropTemplate")
-    header:SetPoint("TOPLEFT", 1, -1)
-    header:SetPoint("TOPRIGHT", -1, -1)
-    header:SetHeight(HEADER_H)
+    header:SetPoint("TOPLEFT", INSET, -INSET)
+    header:SetPoint("TOPRIGHT", -INSET, -INSET)
+    header:SetHeight(HEADER_H - (INSET - 1))
     header:SetBackdrop({ bgFile = WHITE })
     header:SetBackdropColor(unpack(T.header))
     local hline = header:CreateTexture(nil, "OVERLAY")
@@ -2140,7 +2658,7 @@ local function build()
     close:SetText("X")
     close:SetScript("OnClick", function() frame:Hide() end)
 
-    searchBox = CreateFrame("EditBox", nil, header, "BackdropTemplate")
+    searchBox = newEditBox(header)
     searchBox:SetSize(200, 24)
     searchBox:SetPoint("RIGHT", close, "LEFT", -12, 0)
     flatBackdrop(searchBox, { 0.04, 0.035, 0.03, 1 }, T.line)
@@ -2181,8 +2699,8 @@ local function build()
 
     ---------------------------------------------------------------- tab bar
     local tabBar = CreateFrame("Frame", nil, frame, "BackdropTemplate")
-    tabBar:SetPoint("TOPLEFT", 1, -(HEADER_H + 1))
-    tabBar:SetPoint("TOPRIGHT", -1, -(HEADER_H + 1))
+    tabBar:SetPoint("TOPLEFT", INSET, -(HEADER_H + 1))
+    tabBar:SetPoint("TOPRIGHT", -INSET, -(HEADER_H + 1))
     tabBar:SetHeight(TAB_H)
     tabBar:SetBackdrop({ bgFile = WHITE })
     tabBar:SetBackdropColor(unpack(T.side))
@@ -2192,18 +2710,20 @@ local function build()
     tline:SetHeight(1)
     tline:SetColorTexture(unpack(T.line))
     local prevTab
-    for _, def in ipairs(TAB_ORDER) do
-        local t = makeTab(tabBar, def[2])
-        if prevTab then t:SetPoint("LEFT", prevTab, "RIGHT", 2, 0) else t:SetPoint("LEFT", 12, 0) end
-        t:SetScript("OnClick", function() setMode(def[1]) end)
-        tabs[def[1]] = t
-        prevTab = t
+    if not (classic and buildClassicTabs(tabBar)) then
+        for _, def in ipairs(TAB_ORDER) do
+            local t = makeTab(tabBar, def[2])
+            if prevTab then t:SetPoint("LEFT", prevTab, "RIGHT", 2, 0) else t:SetPoint("LEFT", 12, 0) end
+            t:SetScript("OnClick", function() setMode(def[1]) end)
+            tabs[def[1]] = t
+            prevTab = t
+        end
     end
 
     ---------------------------------------------------------------- sidebar
     local side = CreateFrame("Frame", nil, frame, "BackdropTemplate")
-    side:SetPoint("TOPLEFT", 1, -(HEADER_H + TAB_H + 2))
-    side:SetPoint("BOTTOMLEFT", 1, BOTTOM_H)
+    side:SetPoint("TOPLEFT", INSET, -(HEADER_H + TAB_H + 2))
+    side:SetPoint("BOTTOMLEFT", INSET, BOTTOM_H)
     side:SetWidth(SIDE_W)
     side:SetBackdrop({ bgFile = WHITE })
     side:SetBackdropColor(unpack(T.side))
@@ -2246,50 +2766,7 @@ local function build()
         { { "all", "All events" }, { "mine", "Organizing" }, { "signed", "Signed up" } },
         function(k) eventView = k end)
 
-    do
-        local wp = panel("whispers")
-        navGroup(wp, "whispers", "SHOW",
-            { { "requests", "Requests" }, { "pending", "Not answered" }, { "all", "All whispers" } },
-            function(k) whisperView = k end)
-        -- Decline reply: a wide bar above the list, so it is easy to read and edit.
-        whisperBar = CreateFrame("Frame", nil, frame)
-        whisperBar:SetHeight(24)
-        whisperBar:SetPoint("TOPLEFT", frame, "TOPLEFT", SIDE_W + 12, -(HEADER_H + TAB_H + 54))
-        whisperBar:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -28, -(HEADER_H + TAB_H + 54))
-        whisperBar:Hide()
-        local lbl = whisperBar:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        lbl:SetPoint("LEFT", 0, 0)
-        lbl:SetText("Decline reply")
-        local box = CreateFrame("EditBox", nil, whisperBar, "BackdropTemplate")
-        box:SetPoint("TOPLEFT", 100, 0)
-        box:SetPoint("BOTTOMRIGHT", 0, 0)
-        flatBackdrop(box, { 0.04, 0.035, 0.03, 1 }, T.line)
-        box:SetFontObject("GameFontHighlightSmall")
-        box:SetTextInsets(8, 8, 0, 0)
-        box:SetAutoFocus(false)
-        box:SetMaxLetters(200)
-        local ph = box:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        ph:SetPoint("LEFT", 8, 0)
-        ph:SetText("Whispered to the player when you press Decline. Leave empty to decline silently.")
-        local function syncPh() ph:SetShown(box:GetText() == "") end
-        box:SetScript("OnEscapePressed", box.ClearFocus)
-        box:SetScript("OnEnterPressed", box.ClearFocus)
-        box:SetScript("OnEditFocusGained", function(self) self:SetBackdropBorderColor(unpack(T.gold)) end)
-        box:SetScript("OnEditFocusLost", function(self) self:SetBackdropBorderColor(unpack(T.line)) end)
-        box:SetScript("OnTextChanged", function(self, user)
-            if user then GL.RaidDB().declineReply = self:GetText() end
-            syncPh()
-        end)
-        whisperBar:SetScript("OnShow", function()
-            if not box:HasFocus() then box:SetText(GL.RaidDB().declineReply or "") end
-            syncPh()
-        end)
-        local clear = flatButton(wp)
-        clear:SetSize(SIDE_W - 24, 22)
-        clear:SetPoint("TOPLEFT", 12, -130)
-        clear:SetText("Clear list")
-        clear:SetScript("OnClick", function() GL.WhisperClear() end)
-    end
+    buildWhispersSide(panel, navGroup, caption)
 
     buildPlayersSide(panel, navGroup, caption)
 
@@ -2297,12 +2774,12 @@ local function build()
     do
         local rp = panel("raid")
         caption(rp, "RAID", -14)
-        raidSideText = rp:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        raidSideText = rp:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
         raidSideText:SetPoint("TOPLEFT", 12, -36)
         raidSideText:SetWidth(SIDE_W - 20)
         raidSideText:SetJustifyH("LEFT")
         raidSideText:SetJustifyV("TOP")
-        raidSideText:SetSpacing(4)
+        raidSideText:SetSpacing(3)
     end
     do
         local ip = panel("info")
@@ -2312,90 +2789,9 @@ local function build()
         v:SetText("Guild Lockouts v" .. GL.VERSION)
     end
 
-    -- Guild filters
-    local gp = panel("guild")
-    caption(gp, "FILTERS", -14)
-    levelCheck = CreateFrame("CheckButton", nil, gp, "UICheckButtonTemplate")
-    levelCheck:SetSize(24, 24)
-    levelCheck:SetPoint("TOPLEFT", 6, -30)
-    levelCheck:SetScript("OnClick", function(self)
-        guildLevelOnly = self:GetChecked() and true or false
-        render()
-    end)
-    levelLabel = gp:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    levelLabel:SetPoint("LEFT", levelCheck, "RIGHT", 2, 0)
-    levelLabel:SetText("Level " .. GL.RAID_LEVEL .. "+ only")
+    buildGuildSide(panel, caption)
 
-    local offlineCheck = CreateFrame("CheckButton", nil, gp, "UICheckButtonTemplate")
-    offlineCheck:SetSize(24, 24)
-    offlineCheck:SetPoint("TOPLEFT", 6, -54)
-    offlineCheck:SetScript("OnClick", function(self)
-        guildHideOffline = self:GetChecked() and true or false
-        render()
-    end)
-    local offlineLabel = gp:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    offlineLabel:SetPoint("LEFT", offlineCheck, "RIGHT", 2, 0)
-    offlineLabel:SetText("Hide offline")
-
-    caption(gp, "CLASS", -92)
-    classBtn = flatButton(gp)
-    classBtn:SetSize(146, 22)
-    classBtn:SetPoint("TOPLEFT", 12, -108)
-    classBtn:SetScript("OnClick", toggleClassMenu)
-
-    caption(gp, "SAVED TO", -142)
-    savedBtn = flatButton(gp)
-    savedBtn:SetSize(146, 22)
-    savedBtn:SetPoint("TOPLEFT", 12, -158)
-    savedBtn:SetScript("OnClick", function() toggleSavedMenu(savedBtn) end)
-
-    caption(gp, "ATTUNED", -192)
-    local attuneDefs = { { nil, "Any" } }
-    for _, a in ipairs(GL.ATTUNEMENTS) do attuneDefs[#attuneDefs + 1] = { a.id, a.label, a.pending } end
-    for i, def in ipairs(attuneDefs) do
-        local it = navItem(gp, def[2], -210 - (i - 1) * 26, function()
-            guildAttune = def[1]
-            updateGuildBar()
-            render()
-        end)
-        it.attuneId = def[1]
-        if def[3] then it:SetLocked("soon") end
-        attuneItems[#attuneItems + 1] = it
-    end
-
-    -- Group legend
-    local pp = panel("group")
-    caption(pp, "SAVED TO", -14)
-    groupSavedBtn = flatButton(pp)
-    groupSavedBtn:SetSize(146, 22)
-    groupSavedBtn:SetPoint("TOPLEFT", 12, -30)
-    groupSavedBtn:SetScript("OnClick", function() toggleSavedMenu(groupSavedBtn) end)
-
-    caption(pp, "LEGEND", -72)
-    local legend = pp:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    legend:SetPoint("TOPLEFT", 12, -92)
-    legend:SetWidth(148)
-    legend:SetJustifyH("LEFT")
-    legend:SetText("|cff808080?|r  No add-on: lockouts and attunement are unknown.\n\n"
-        .. "|cffffffff~|r  Item level estimated by inspecting; needs range.\n\n"
-        .. "|cffff6060Red level|r  Below " .. GL.RAID_LEVEL .. ".\n\n"
-        .. "|cffff6060SAVED|r / |cff40ff40free|r  Pick a raid under Saved to.")
-
-    -- Professions filter
-    local prp = panel("professions")
-    caption(prp, "PROFESSION", -14)
-    local profDefs = { { nil, "Any" } }
-    for _, n in ipairs(GL.PRIMARY_PROFS) do profDefs[#profDefs + 1] = { n, n } end
-    for i, def in ipairs(profDefs) do
-        local it = navItem(prp, def[2], -32 - (i - 1) * 24, function()
-            profFilter = def[1]
-            for _, o in ipairs(profItems) do o:SetActive(o.profName == profFilter) end
-            render()
-        end)
-        it.profName = def[1]
-        it:SetActive(def[1] == profFilter)
-        profItems[#profItems + 1] = it
-    end
+    buildProfessionsSide(panel, caption)
 
     ---------------------------------------------------------------- content
     pageTitle = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
@@ -2477,9 +2873,9 @@ local function build()
 
     ---------------------------------------------------------------- bottom bar
     local bottom = CreateFrame("Frame", nil, frame, "BackdropTemplate")
-    bottom:SetPoint("BOTTOMLEFT", 1, 1)
-    bottom:SetPoint("BOTTOMRIGHT", -1, 1)
-    bottom:SetHeight(BOTTOM_H - 1)
+    bottom:SetPoint("BOTTOMLEFT", INSET, INSET)
+    bottom:SetPoint("BOTTOMRIGHT", -INSET, INSET)
+    bottom:SetHeight(BOTTOM_H - INSET)
     bottom:SetBackdrop({ bgFile = WHITE })
     bottom:SetBackdropColor(unpack(T.header))
     local bline = bottom:CreateTexture(nil, "OVERLAY")
@@ -2495,9 +2891,9 @@ local function build()
     local prev
     for _, role in ipairs({ "DPS", "HEALER", "TANK" }) do
         local btn = flatButton(bottom)
-        btn:SetSize(64, 22)
+        btn:SetSize(86, 24)
         if prev then btn:SetPoint("RIGHT", prev, "LEFT", -4, 0) else btn:SetPoint("RIGHT", -26, 0) end
-        btn:SetText(ROLE_LABEL[role])
+        btn:SetText((roleIcon(role, 18) and (roleIcon(role, 18) .. " ") or "") .. ROLE_LABEL[role])
         btn:SetScript("OnClick", function() GL.SetRole(role) end)
         roleButtons[role] = btn
         prev = btn
@@ -2553,6 +2949,16 @@ function GL.ResetData()
     GL.Print("Cached data cleared. Asking guild and group to send their data again.")
     render()
 end
+
+StaticPopupDialogs["GUILDLOCKOUTS_LOOK"] = {
+    text = "Look set to %s. Reload the interface now to apply it?",
+    button1 = "Reload now",
+    button2 = "Later",
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    OnAccept = function() ReloadUI() end,
+}
 
 StaticPopupDialogs["GUILDLOCKOUTS_RESET"] = {
     text = "Clear all cached guild and group data, and events from other organizers?\n\nYour own events are kept. Online players with the add-on will send their data again.",
