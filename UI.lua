@@ -1857,6 +1857,10 @@ local function build()
     shareBtn:SetPoint("RIGHT", roleLabel, "LEFT", -24, 0)
     shareBtn:SetText("Share")
     shareBtn:SetScript("OnClick", function() GL.ShowShare() end)
+
+    local credit = bottom:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    credit:SetPoint("RIGHT", shareBtn, "LEFT", -14, 0)
+    credit:SetText("Made by |cffffd21aadrenomicon|r")
     frame:HookScript("OnShow", updateRoleButtons)
 
     -- Resize grip, bottom-right corner.

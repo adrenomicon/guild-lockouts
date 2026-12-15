@@ -2,7 +2,7 @@ local ADDON, GL = ...
 _G.GuildLockouts = GL
 
 GL.PREFIX = "GLKS"
-GL.VERSION = "0.3.0"
+GL.VERSION = "0.3.1"
 GL.handlers = {}
 GL.members = {}
 GL.events = {}
