@@ -44,17 +44,33 @@ function GL.CancelEvent(ev)
     GL.RequestRefresh()
 end
 
+-- The roster key that is us, whichever way it was spelled when somebody sent it ("Lola" / "Lola Moure").
+function GL.MyRosterKey(ev)
+    if ev.roster[GL.me] then return GL.me end
+    for k in pairs(ev.roster) do
+        if GL.IsMe(k) then return k end
+    end
+end
+
+local function findKey(roster, name)
+    if roster[name] then return name end
+    for k in pairs(roster) do
+        if GL.SameName(k, name) then return k end
+    end
+end
+
 function GL.SignUp(ev, role)
     if not VALID_ROLE[role] then return end
-    local cur = ev.roster[GL.me]
+    local key = GL.MyRosterKey(ev) or GL.me
+    local cur = ev.roster[key]
     local status = (ev.owner == GL.me) and "accepted" or (cur and cur.status) or "signed"
-    ev.roster[GL.me] = { role = role, status = status }
+    ev.roster[key] = { role = role, status = status }
     GL.Send(table.concat({ "R", ev.id, GL.me, role, status }, "|"))
     GL.RequestRefresh()
 end
 
 function GL.Withdraw(ev)
-    ev.roster[GL.me] = nil
+    ev.roster[GL.MyRosterKey(ev) or GL.me] = nil
     GL.Send(table.concat({ "R", ev.id, GL.me, "DPS", "withdrawn" }, "|"))
     GL.RequestRefresh()
 end
@@ -138,13 +154,18 @@ GL.handlers.R = function(sender, t)
     if not ev or not player or not VALID_STATUS[status] then return end
     if not VALID_ROLE[role] then role = "DPS" end
 
+    -- A player is named by his own client ("Lola") but arrives under the name the add-on channel
+    -- gives ("Lola Moure"): recognise both as the same entry, and keep one entry per player.
+    local key = findKey(ev.roster, player) or player
+    local senderIsPlayer = GL.SameName(sender, player)
     if status == "withdrawn" then
-        if sender == player or sender == ev.owner then ev.roster[player] = nil end
+        if senderIsPlayer or sender == ev.owner then ev.roster[key] = nil end
     elseif sender == ev.owner then
-        ev.roster[player] = { role = role, status = status }
-    elseif sender == player and status == "signed" then
-        local cur = ev.roster[player]
-        ev.roster[player] = { role = role, status = cur and cur.status or "signed" }
+        ev.roster[key] = { role = role, status = status }
+    elseif senderIsPlayer and status == "signed" then
+        local k = findKey(ev.roster, sender) or findKey(ev.roster, player) or sender
+        local cur = ev.roster[k]
+        ev.roster[k] = { role = role, status = cur and cur.status or "signed" }
     end
 end
 

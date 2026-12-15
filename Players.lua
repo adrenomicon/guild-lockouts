@@ -21,6 +21,15 @@ function GL.PlayerGet(key)
     for k, p in pairs(db) do
         if k:lower() == lower then return p end
     end
+    -- The group knows "Lola", the guild and chat "Lola Moure": same player.
+    local short = GL.Short(key):lower()
+    for k, p in pairs(db) do
+        local other = GL.Short(k):lower()
+        if other ~= short then
+            local a, b = (#other < #short) and other or short, (#other < #short) and short or other
+            if b:sub(1, #a + 1) == a .. " " then return p end
+        end
+    end
 end
 
 -- Class of any player by name, from everything we know: add-on data, the player book, a whisper,

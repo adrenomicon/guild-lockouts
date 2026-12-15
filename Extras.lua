@@ -36,7 +36,7 @@ function GL.EventWarnings(ev, isOwner)
     for player, r in pairs(ev.roster) do
         if r.status == "accepted" then
             counts[r.role] = (counts[r.role] or 0) + 1
-            local m = GL.members[player]
+            local m = GL.FindMember(player)
             if not m then
                 noData = noData + 1
             else
@@ -93,7 +93,7 @@ function GL.EventSummaryLines(ev)
             by[r.role] = by[r.role] or {}
             table.insert(by[r.role], name)
             nAcc = nAcc + 1
-            local m = GL.members[player]
+            local m = GL.FindMember(player)
             ilvlSum = ilvlSum + (m and m.ilvl or 0)
         elseif r.status == "standby" then
             standby[#standby + 1] = name
@@ -270,7 +270,7 @@ local function checkReminders()
     local done, now = GL.db.reminded, time()
 
     for id, ev in pairs(GL.events) do
-        local mine = ev.roster[GL.me]
+        local mine = ev.roster[GL.MyRosterKey(ev) or GL.me]
         local left = ev.startAt and (ev.startAt - now)
         if mine and mine.status ~= "declined" and left and left > 0 then
             for _, t in ipairs(THRESHOLDS) do
@@ -378,7 +378,7 @@ function GL.InitMinimap()
             if nextEv then
                 GameTooltip:AddLine("Next event: " .. nextEv.instance .. ", " .. nextEv.when
                     .. (GL.FmtIn and ("  (" .. GL.FmtIn(nextEv.startAt) .. ")") or ""), 1, 1, 1)
-                local mine = nextEv.roster[GL.me]
+                local mine = nextEv.roster[GL.MyRosterKey(nextEv) or GL.me]
                 if mine then
                     GameTooltip:AddLine(("You are signed up as %s (%s)."):format(mine.role or "?", mine.status), 0.4, 1, 0.4)
                 elseif nextEv.owner ~= GL.me then

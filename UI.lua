@@ -342,7 +342,7 @@ local function buildEventRows()
     local list, nAll, nMine, nSigned = {}, 0, 0, 0
     for _, ev in pairs(GL.events) do
         local isOwner = ev.owner == GL.me
-        local signed = (not isOwner) and ev.roster[GL.me] ~= nil
+        local signed = (not isOwner) and GL.MyRosterKey(ev) ~= nil
         nAll = nAll + 1
         if isOwner then nMine = nMine + 1 end
         if signed then nSigned = nSigned + 1 end
@@ -360,7 +360,7 @@ local function buildEventRows()
     end
 
     for _, ev in ipairs(list) do
-        local mine = ev.roster[GL.me]
+        local mine = ev.roster[GL.MyRosterKey(ev) or GL.me]
         local isOwner = ev.owner == GL.me
 
         local buttons
@@ -397,7 +397,7 @@ local function buildEventRows()
             if r.status == "accepted" then
                 counts[r.role] = (counts[r.role] or 0) + 1
                 nAcc = nAcc + 1
-                local m = GL.members[player]
+                local m = GL.FindMember(player)
                 ilvlSum = ilvlSum + (m and m.ilvl or 0)
             end
         end
@@ -430,7 +430,7 @@ local function buildEventRows()
         local unknown = "|cff808080?|r"
         for _, e in ipairs(roster) do
             local player = e.player
-            local m = GL.members[player]
+            local m = GL.FindMember(player)
             local heard = m and m.seen and m.seen >= GL.loginTime
             local class = m and m.class
             local short = GL.Short(player)
@@ -1351,20 +1351,20 @@ local function buildPlayerRows()
     end
 
     local hdr = {}
-    for i, h in ipairs({ "    Character", "Class", "Role", "Lv", "Rating", "Reliability", "Last seen", "Tags and note" }) do
+    for i, h in ipairs({ "    Character", "Class", "Role", "Lv", "Rating", "Reliability", "Auto list", "Last seen", "Tags and note" }) do
         hdr[i] = "|cffffd100" .. h .. "|r"
     end
     -- The notes column takes what is left after the other columns and the four buttons.
-    local notesW = math.max(60, ((scroll and scroll:GetWidth()) or 640) - 8 - 532 - 150)
-    local PW = { 130, 64, 48, 28, 86, 86, 90, notesW } -- the rating column is wider than the stars: a gap before Reliability
+    local notesW = math.max(60, ((scroll and scroll:GetWidth()) or 640) - 8 - 616 - 176)
+    local PW = { 130, 64, 48, 28, 86, 86, 84, 90, notesW } -- the rating column is wider than the stars: a gap before Reliability
     out[#out + 1] = { cols = hdr, w = PW, header = true }
 
     for _, p in ipairs(list) do
         local r = p.rating or 0
         local listText = p.list == "invite" and "|cff40ff40Auto-invite|r"
-            or p.list == "decline" and "|cffff6060Auto-decline|r" or ""
-        local listBtn = p.list == "invite" and "|cff40ff40Invite|r"
-            or p.list == "decline" and "|cffff6060Decline|r" or "No list"
+            or p.list == "decline" and "|cffff6060Auto-decline|r" or "|cff808080none|r"
+        local listBtn = p.list == "invite" and "|cff40ff40Auto-invite|r"
+            or p.list == "decline" and "|cffff6060Auto-decline|r" or "Set list"
         local name = GL.Short(p.key)
         local class, role = GL.PlayerInfo(p)
         out[#out + 1] = {
@@ -1375,6 +1375,7 @@ local function buildPlayerRows()
                 p.level and tostring(p.level) or "",
                 "", -- the rating stars are drawn over this column
                 GL.ReliabilityText(p.key),
+                listText,
                 p.at and ((p.where or "?") .. ", " .. since(p.at)) or "|cff808080added by hand|r",
                 GL.PlayerTagText(p) .. ((p.note and p.note ~= "") and ((GL.PlayerTagText(p) ~= "" and "  " or "")
                     .. "|cffb0b0b0" .. p.note .. "|r") or ""),
@@ -1384,7 +1385,7 @@ local function buildPlayerRows()
             buttons = {
                 { ((p.note and p.note ~= "") or (p.tags and next(p.tags))) and "|cffffd21aNote|r" or "Note",
                     function() GL.ShowNoteDialog(p.key) end, 44 },
-                { listBtn, function() GL.PlayerCycleList(p.key) end, 64 },
+                { listBtn, function() GL.PlayerCycleList(p.key) end, 86 },
                 { "x", function() GL.PlayerRemove(p.key) end, 22 },
             },
         }
@@ -1521,7 +1522,7 @@ function GL.SetRole(role)
     GL.RefreshSelf()
     GL.BroadcastSelf()
     for _, ev in pairs(GL.events) do
-        if ev.roster[GL.me] then GL.SignUp(ev, role) end
+        if GL.MyRosterKey(ev) then GL.SignUp(ev, role) end
     end
     updateRoleButtons()
     render()
@@ -2701,6 +2702,23 @@ local function nameCollector(includeMe)
         end
         for _, g in ipairs(GL.GetGroupInfo()) do add(GL.Short(g.key), "group", g.class) end
         for key, p in pairs(GL.db.players or {}) do add(GL.Short(key), "book", p.class) end
+        -- The group shows "Lola", the guild "Lola Moure": one player. Keep the full name.
+        local merged = {}
+        for _, e in ipairs(out) do
+            local dup = false
+            if not e.name:find(" ", 1, true) then
+                local prefix = e.name:lower() .. " "
+                for _, f in ipairs(out) do
+                    if f ~= e and f.name:lower():sub(1, #prefix) == prefix
+                        and (not e.class or not f.class or e.class == f.class) then
+                        dup = true
+                        break
+                    end
+                end
+            end
+            if not dup then merged[#merged + 1] = e end
+        end
+        out = merged
         table.sort(out, function(x, y)
             if x.rank ~= y.rank then return x.rank < y.rank end
             return x.name:lower() < y.name:lower()

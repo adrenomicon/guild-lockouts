@@ -2,7 +2,7 @@ local ADDON, GL = ...
 _G.GuildLockouts = GL
 
 GL.PREFIX = "GLKS"
-GL.VERSION = "0.4.3"
+GL.VERSION = "0.4.4"
 GL.handlers = {}
 GL.members = {}
 GL.events = {}
@@ -26,6 +26,29 @@ function GL.Key(name)
     -- Always use the one key, otherwise we show up twice.
     if GL.me and name ~= GL.me and GL.IsMe and GL.IsMe(name) then return GL.me end
     return name
+end
+
+-- Two-part character names ("Lola Moure") appear in the guild list and in add-on messages, while
+-- the game gives our own client only the first part ("Lola"). Same character, different spelling:
+-- equal names, or one is the first name of the other.
+function GL.SameName(a, b)
+    if not a or not b then return false end
+    if a == b then return true end
+    local x, y = (a:match("^[^-]+") or a):lower(), (b:match("^[^-]+") or b):lower()
+    if x == y then return true end
+    local s, l = x, y
+    if #x > #y then s, l = y, x end
+    return l:sub(1, #s + 1) == s .. " "
+end
+
+-- The add-on data of a player, whichever way his name is spelled.
+function GL.FindMember(key)
+    if not key then return nil end
+    local m = GL.members[key]
+    if m then return m end
+    for k, v in pairs(GL.members) do
+        if GL.SameName(k, key) then return v end
+    end
 end
 
 function GL.Short(key)
