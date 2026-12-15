@@ -7,6 +7,44 @@ See who is saved to which raid, line up resets, organize events with signups and
 check your roster before you invite, plan raid groups and loot rules, answer and manage
 whisper requests, and keep a private player book with auto-invite / auto-decline lists.
 
+## Features
+
+**Guild and group overview**
+- **Lockouts**: raid and dungeon saves of everyone with the add-on, with reset times and a "New event" button when resets line up.
+- **Guild**: the whole roster with add-on status, level, role, iLvl, GS, attunement, zone and saves; sort by column; filter by class, level 60 only, attunement, role and "Saved to" a raid; invite from the list.
+- **Group**: your party or raid in the same detail, with Food and Flask pass/fail columns, a Ready check (level, GS under your minimum, already saved, attunement, online), buttons to post problems and buffs to the group, and a Remove button for players under your minimum GS.
+- **Professions**: professions and skill levels of everyone with the add-on.
+- **Gear**: iLvl and GS everywhere, read from the add-on, from tooltips you hover over, or by inspecting.
+- Class and role icons throughout the lists.
+
+**Events**
+- Create events and sign up as Tank, Healer or DPS; the organizer accepts, sets standby or declines, posts the roster to guild or group chat and invites accepted players.
+- Roster with column headers, buttons greyed out for the current status, roster warnings, reminders 30 and 5 minutes before the start, a "new event" popup with a counter on the tab.
+- Attendance recorded 10 minutes after the start, with a reliability score per player.
+
+**Raid manager**
+- Group planner with 8 groups of 5 (role, class, GS and marks per slot): click to swap, auto-fill, apply to the game, reset layout.
+- Right-click assignments: assistant, main tank, main assist, leader, master looter, remove.
+- Raid size and wanted tanks / healers / damage as drop-downs; common setups for Barrow Deeps, Hyjal Summit and Onyxia's Lair with an info line for the loaded setup; your own templates.
+- Loot rules (MS>OS, soft reserve, hard reserve, loot council), a minimum GS with flagging, and a left panel with members, roles, gear, loot, what is still needed and filled spots.
+- Auto-response to whispers asking for a spot, with placeholders, and a "filled" reply for classes or roles you closed under Open spots.
+- LFM announcer: one message with placeholders, posted by button or on a timer to guild, say, yell, group or any joined channel.
+- Buff check, and a backup of all Raid manager settings (copy as text, paste to restore or share).
+
+**Whispers and players**
+- **Whispers**: one line per player with older messages nested under it, Invite / Decline buttons, a Locate button, a decline reply, reliability and GS next to the name, and a popup with a sound for new requests.
+- **Players** (private): a player book filled from your groups, 3-star ratings you click, tags and a note, reliability, class and role; auto-invite and auto-decline lists with export, import and sharing to the guild or group (the receiver confirms first); name suggestions from friends, guild, group and your book.
+
+**Loot**
+- **Loot log**: what your group members receive, with item tooltips; a per-player view totals epics, rares and uncommons.
+- **Soft reserves**: add by player and item with name and item suggestions, import / export, post the list to the group, a message when a reserved item appears in a loot window, reserved drops marked green or red in the log.
+- **Wishlist**: items for your own character and for friends, with where they drop; they tick themselves off when looted or when they land in your bags, or by hand.
+
+**Quality of life**
+- Ways in: `/glk`, a minimap button (its tooltip shows the next event, waiting requests and your next reset), a side tab on the game's Looking For Group window and a button on its Guild window.
+- Info tab with status, commands, a short guide, the download link, diagnostics, data reset and settings backup; a Classic look you can switch on; a Share button with the download link; a notice when a guildmate runs a newer version.
+- Distributed through GitHub releases that build the zip automatically.
+
 ## How it works
 
 The game cannot show you other players' lockouts, attunement or professions. Guild Lockouts
