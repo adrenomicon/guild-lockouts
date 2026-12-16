@@ -21,6 +21,8 @@ whisper requests, and keep a private player book with auto-invite / auto-decline
 - Create events and sign up as Tank, Healer or DPS; the organizer accepts, sets standby or declines, posts the roster to guild or group chat and invites accepted players.
 - Roster with column headers, buttons greyed out for the current status, roster warnings, reminders 30 and 5 minutes before the start, a "new event" popup with a counter on the tab.
 - Attendance recorded 10 minutes after the start, with a reliability score per player.
+- **Recurring events**: the **Recurring...** button sets up a schedule (raid, weekday, time in server time, 1 to 7 days ahead, optional guild announcement). The add-on creates the next event by itself while you play. Schedules can be paused or removed; no duplicates, and an event you cancelled is not made again.
+- **Attunement announcement**: when you complete an attunement, `[Guild Lockouts] Name has completed the Onyxia attunement!` is posted to guild chat, once per attunement and character, and quietly skipped at login.
 
 **Raid manager**
 - Group planner with 8 groups of 5 (role, class, GS and marks per slot): click to swap, auto-fill, apply to the game, reset layout.
@@ -135,7 +137,7 @@ other raid that shows up in a member's saves.
 - Roster warnings: missing tank or healer, players not attuned, players below level 60.
 - Reminders as a chat line, popup and sound 30 and 5 minutes before the start.
 - Attendance for organizers, recorded 10 minutes after the start when you are in a group.
-- Attunement checks for Onyxia (others shown as "soon").
+- Attunement checks for Onyxia (others shown as "soon"); only active attunements are announced in guild chat.
 
 ## Commands
 
@@ -146,6 +148,12 @@ other raid that shows up in a member's saves.
 | `/glk minimap` | Show or hide the minimap button (drag it to move; hover it for the next event, waiting requests and your next reset) |
 | `/glk remind` | Turn event reminders, new-event popups and new-request popups on or off |
 | `/glk attune` | Turn the guild chat announcement of a completed attunement on or off (on by default; one message per attunement and character) |
+| `/glk attuneinfo` | Show how each attunement was detected (for bug reports) |
+| `/glk attunetest` | Post a test attunement message |
+| `/glk attunereset` | Forget announced attunements so they can be announced again |
+| `/glk buffs` | Show the food / flask check to you only |
+| `/glk gs` | Gear score diagnostics (what was read from tooltips and inspects) |
+| `/glk alerttest`, `/glk testrel`, `/glk testloot` | Test the request popup, reliability and loot messages |
 | `/glk attendance` | Print attendance of players on your events |
 | `/glk share` | Show the download link to give to guildmates |
 | `/glk refresh` | Ask everyone for fresh data |
